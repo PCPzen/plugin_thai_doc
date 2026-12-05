@@ -1,0 +1,7 @@
+{
+  "name": "thesis-th",
+  "description": "วิทยานิพนธ์/ปริญญานิพนธ์/โครงงาน (ขอบบนและซ้าย 1.5 นิ้ว ล่างและขวา 1 นิ้ว, เลขหน้ามุมขวาบน, ส่วนหน้าใช้ ก ข ค)",
+  "page": {"size": "A4", "top_cm": 3.81, "bottom_cm": 2.54, "left_cm": 3.81, "right_cm": 2.54, "header_cm": 1.9, "footer_cm": 1.27},
+  "paragraph": {"alignment": "thaiDistribute", "first_line_cm": 1.27, "line_spacing": 1.0, "space_after_pt": 8, "space_before_pt": 0},
+  "numbering": {"front": "thaiLetters", "position": "header-right"}
+}

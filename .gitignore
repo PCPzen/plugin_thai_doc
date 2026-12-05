@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.bak.docx
+*.fixlog.json
+*.formatlog.json
+render_preview/
+.DS_Store
+Thumbs.db

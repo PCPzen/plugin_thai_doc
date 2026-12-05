@@ -1,0 +1,15 @@
+{
+  "name": "thai-doc-studio",
+  "displayName": "Thai Doc Studio v2",
+  "version": "2.2.0",
+  "description": "Production Thai Word/PDF document authoring, book formatting (typesetting), multi-file book merging, multi-source ingestion, real Word COM/LibreOffice render verification, safe auto-fixing, and fail-closed Export Gate.",
+  "author": {
+    "name": "Thai Doc Studio"
+  },
+  "repository": "https://github.com/PCPzen/plugin_thai_doc",
+  "suggestedPrompts": [
+    "สร้างใบงาน Word ขาว-ดำ ตามแบบฟอร์มอาจารย์ พร้อมรัน Export Gate ก่อนส่ง",
+    "ตรวจไฟล์ .docx ด้วย Thai Doc Studio v2 และออกใบรับรองการส่งออก (Export Certificate)",
+    "สกัดโปรไฟล์ฟอร์แมตจากไฟล์ตัวอย่างอาจารย์ แล้วสร้างเอกสารใหม่ตามโปรไฟล์นั้น"
+  ]
+}

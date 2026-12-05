@@ -1,0 +1,59 @@
+# Profile: ใบงานวิชาองค์การและการบริหารงานคุณภาพ / ใบงานขาว-ดำมาตรฐาน
+name: org-worksheet
+description: ใบงานกลุ่ม/เดี่ยว โทนสีขาว-ดำ จัดชิดซ้ายป้องกันอักษรไทยแตก รายชื่อสมาชิกแบบข้อความธรรมดา (ไม่ใส่ตาราง)
+strictness: standard # lenient | standard | strict
+
+page:
+  size: A4
+  width_cm: 21.0
+  height_cm: 29.7
+  margins_cm:
+    top: 2.54
+    bottom: 2.54
+    left: 2.54
+    right: 2.54
+  allow_left_margin_cm: [2.54, 3.81]
+  tolerance_cm: 0.35
+
+typography:
+  font_name: TH Sarabun New
+  allowed_fonts:
+    - TH Sarabun New
+    - TH SarabunPSK
+  roles:
+    title_pt: 18
+    heading1_pt: 18
+    heading2_pt: 18
+    heading3_pt: 16
+    body_pt: 16
+    table_pt: 15
+    caption_pt: 15
+  allowed_sizes_pt: [14, 15, 16, 18, 20]
+  body_alignment: left
+  forbid_thai_distribute: true
+  monochrome_only: true
+  allowed_colors: ["000000", "auto", ""]
+  require_lang_th: true
+  require_bcs_ics: true
+
+structure:
+  require_toc: false
+  require_bibliography: false
+  require_table_captions: false
+  require_page_numbers: true
+  allow_space_before_maiyamok: false
+  max_paragraph_chars: 1400
+
+tables:
+  require_fixed_layout: true
+  require_header_repeat: true
+  require_cant_split: true
+  check_numeric_totals: true
+  require_style_consistency: true
+
+package:
+  forbid_comments: true
+  forbid_tracked_changes: true
+  forbid_hidden_text: true
+  forbid_placeholders: true
+  forbid_default_authors: ["User", "Administrator", "Owner", "WINDOWS 11", "Admin"]

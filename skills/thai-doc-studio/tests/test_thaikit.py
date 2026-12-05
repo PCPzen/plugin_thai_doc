@@ -1,0 +1,432 @@
+"""Mutation, Property & Integration Test Suite for Thai Doc Studio v2.1 (`python -m unittest`)."""
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+from docx import Document
+from docx.oxml import OxmlElement, parse_xml
+from docx.oxml.ns import nsdecls, qn
+
+SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+from thaikit.fix import run_safe_fix  # noqa: E402
+from thaikit.format_book import format_book_docx  # noqa: E402
+from thaikit.gate import Waiver, run_gate  # noqa: E402
+from thaikit.ingest import ingest_docx  # noqa: E402
+from thaikit.merge import MergeItem, merge_docx_files  # noqa: E402
+from thaikit.normalize import detect_thai_defects, normalize_thai  # noqa: E402
+from thaikit.profiles import learn_profile_from_docx, load_profile  # noqa: E402
+from thaikit.rules.registry import generate_rules_catalog_md, run_all_xml_rules  # noqa: E402
+
+
+def _make_clean_worksheet(path: Path) -> Path:
+    doc = Document()
+    sec = doc.sections[0]
+    sec.page_width = int(21.0 * 360000)
+    sec.page_height = int(29.7 * 360000)
+    sec.top_margin = int(2.54 * 360000)
+    sec.bottom_margin = int(2.54 * 360000)
+    sec.left_margin = int(2.54 * 360000)
+    sec.right_margin = int(2.54 * 360000)
+
+    # Set clean docDefaults
+    styles_el = doc.styles.element
+    dd = styles_el.find(qn("w:docDefaults"))
+    if dd is None:
+        dd = OxmlElement("w:docDefaults")
+        styles_el.insert(0, dd)
+    rdef = dd.find(qn("w:rPrDefault"))
+    if rdef is None:
+        rdef = OxmlElement("w:rPrDefault")
+        dd.append(rdef)
+    old_rpr = rdef.find(qn("w:rPr"))
+    if old_rpr is not None:
+        rdef.remove(old_rpr)
+    rdef.append(
+        parse_xml(
+            f'<w:rPr {nsdecls("w")}>'
+            '<w:rFonts w:ascii="TH Sarabun New" w:hAnsi="TH Sarabun New" w:cs="TH Sarabun New" w:eastAsia="TH Sarabun New"/>'
+            '<w:sz w:val="32"/><w:szCs w:val="32"/><w:color w:val="000000"/><w:lang w:val="th-TH" w:bidi="th-TH"/>'
+            "</w:rPr>"
+        )
+    )
+
+    # Add page number field in header
+    hp = sec.header.paragraphs[0]
+    fld = parse_xml(f'<w:fldSimple {nsdecls("w")} w:instr="PAGE"/>')
+    hp._p.append(fld)
+
+    # Heading with keepNext
+    h = doc.add_heading("ใบงานทดสอบมาตรฐาน", level=2)
+    h._p.get_or_add_pPr().append(OxmlElement("w:keepNext"))
+    for r in h.runs:
+        rpr = r._r.get_or_add_rPr()
+        rpr.append(parse_xml(f'<w:rFonts {nsdecls("w")} w:ascii="TH Sarabun New" w:hAnsi="TH Sarabun New" w:cs="TH Sarabun New"/>'))
+        rpr.append(parse_xml(f'<w:sz {nsdecls("w")} w:val="36"/>'))
+        rpr.append(parse_xml(f'<w:szCs {nsdecls("w")} w:val="36"/>'))
+        rpr.append(OxmlElement("w:b"))
+        rpr.append(OxmlElement("w:bCs"))
+        rpr.append(parse_xml(f'<w:color {nsdecls("w")} w:val="000000"/>'))
+
+    p = doc.add_paragraph("เอกสารตัวอย่างสำหรับทดสอบระบบตรวจคุณภาพภาษาไทยอย่างครบถ้วนและถูกต้อง")
+    p._p.get_or_add_pPr().append(parse_xml(f'<w:jc {nsdecls("w")} w:val="left"/>'))
+
+    # Clean fixed-layout data table with tblHeader, cantSplit, valid numeric total
+    tbl = doc.add_table(rows=4, cols=2)
+    tblPr = tbl._tbl.tblPr
+    tblPr.append(parse_xml(f'<w:tblW {nsdecls("w")} w:w="9000" w:type="dxa"/>'))
+    tblPr.append(parse_xml(f'<w:tblLayout {nsdecls("w")} w:type="fixed"/>'))
+    for gc in tbl._tbl.tblGrid.findall(qn("w:gridCol")):
+        gc.set(qn("w:w"), "4500")
+    data = [["รายการ", "จำนวน"], ["รายการที่ 1", "100"], ["รายการที่ 2", "150"], ["รวม", "250"]]
+    for ri, row in enumerate(tbl.rows):
+        trPr = row._tr.get_or_add_trPr()
+        trPr.append(OxmlElement("w:cantSplit"))
+        if ri == 0:
+            trPr.append(OxmlElement("w:tblHeader"))
+        for ci, val in enumerate(data[ri]):
+            row.cells[ci].paragraphs[0].text = val
+
+    doc.core_properties.author = "กลุ่มทดสอบ"
+    doc.core_properties.last_modified_by = "กลุ่มทดสอบ"
+    doc.save(str(path))
+    return path
+
+
+class TestThaiKitV2(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.prof = load_profile("org-worksheet")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_clean_document_passes_xml_rules_zero_error_warn(self):
+        fp = _make_clean_worksheet(self.root / "clean.docx")
+        model = ingest_docx(fp)
+        self.assertTrue(model.coverage.is_complete, f"Coverage mismatch: {model.coverage.mismatches()}")
+        findings = run_all_xml_rules(model, self.prof)
+        errs_warns = [f for f in findings if f.severity in {"ERROR", "WARN"}]
+        self.assertEqual(errs_warns, [], f"Unexpected findings on clean doc: {errs_warns}")
+
+    def test_coverage_invariants_merged_and_nested_tables_no_id_bug(self):
+        """Property test: merged cells + nested table must scan 100% of XML <w:tc> nodes without skipping."""
+        fp = _make_clean_worksheet(self.root / "nested.docx")
+        doc = Document(str(fp))
+        tbl = doc.add_table(rows=3, cols=3)
+        # Merge cells horizontally & vertically
+        tbl.cell(0, 0).merge(tbl.cell(0, 1))
+        tbl.cell(1, 2).merge(tbl.cell(2, 2))
+        tbl.cell(0, 0).text = "หัวผสาน"
+        tbl.cell(1, 0).text = "คำลับในเซลล์ปกติ"
+        # Nested table inside cell(2, 0)
+        nested = tbl.cell(2, 0).add_table(rows=2, cols=2)
+        nested.cell(0, 0).text = "NESTED_SENTINEL_1"
+        nested.cell(1, 1).text = "NESTED_SENTINEL_2"
+        doc.save(str(fp))
+
+        model = ingest_docx(fp)
+        self.assertTrue(model.coverage.is_complete, model.coverage.mismatches())
+        all_txt = "\n".join(p.text for p in model.all_paragraphs())
+        self.assertIn("NESTED_SENTINEL_1", all_txt)
+        self.assertIn("NESTED_SENTINEL_2", all_txt)
+        self.assertIn("คำลับในเซลล์ปกติ", all_txt)
+
+    def test_mutation_fnt03_missing_bcs_and_safe_fix(self):
+        fp = _make_clean_worksheet(self.root / "mut_bcs.docx")
+        doc = Document(str(fp))
+        p = doc.add_paragraph()
+        r = p.add_run("ข้อความตัวหนาที่ขาดแท็กไทย")
+        r._r.get_or_add_rPr().append(OxmlElement("w:b"))  # intentionally omit w:bCs
+        doc.save(str(fp))
+
+        model = ingest_docx(fp)
+        rids = {f.rule_id for f in run_all_xml_rules(model, self.prof)}
+        self.assertIn("FNT-03", rids)
+
+        # Dry-run must NOT mutate file
+        dry = run_safe_fix(fp, self.prof, apply=False, only_rules={"FNT-03"})
+        self.assertTrue(any(a.rule_id == "FNT-03" for a in dry.actions))
+        self.assertIsNone(dry.backup_path)
+        self.assertIn("FNT-03", {f.rule_id for f in run_all_xml_rules(ingest_docx(fp), self.prof)})
+
+        # Apply must create backup + resolve FNT-03
+        applied = run_safe_fix(fp, self.prof, apply=True, only_rules={"FNT-03"})
+        self.assertIsNotNone(applied.backup_path)
+        self.assertTrue(Path(applied.backup_path).exists())
+        self.assertNotIn("FNT-03", {f.rule_id for f in run_all_xml_rules(ingest_docx(fp), self.prof)})
+
+    def test_mutation_thai_defects_and_normalization(self):
+        bad = "ค\u0e4d\u0e32ทดสอบ  ซ้อน ต่าง ๆ และ\u200bซ่อน"
+        defects = dict(detect_thai_defects(bad))
+        self.assertIn("decomposed_sara_am", defects)
+        self.assertIn("double_space", defects)
+        self.assertIn("space_before_maiyamok", defects)
+        self.assertIn("zero_width_or_bom", defects)
+
+        norm = normalize_thai(bad)
+        self.assertEqual(norm.normalized, "คำทดสอบ ซ้อน ต่างๆ และซ่อน")
+        self.assertEqual(detect_thai_defects(norm.normalized), [])
+
+    def test_mutation_tbl07_numeric_sum_mismatch_is_error(self):
+        fp = _make_clean_worksheet(self.root / "mut_sum.docx")
+        doc = Document(str(fp))
+        # Corrupt total cell from 250 -> 999
+        doc.tables[0].rows[3].cells[1].paragraphs[0].text = "999"
+        doc.save(str(fp))
+
+        findings = run_all_xml_rules(ingest_docx(fp), self.prof)
+        sum_errs = [f for f in findings if f.rule_id == "TBL-07" and f.severity == "ERROR"]
+        self.assertEqual(len(sum_errs), 1)
+        self.assertEqual(sum_errs[0].details["calculated"], 250.0)
+
+    def test_mutation_pkg_placeholder_and_hidden_text_block_gate(self):
+        fp = _make_clean_worksheet(self.root / "mut_pkg.docx")
+        doc = Document(str(fp))
+        doc.add_paragraph("ข้อมูลที่ยังขาด [ต้องการข้อมูล: ยอดขายปี 2569]")
+        p2 = doc.add_paragraph()
+        r = p2.add_run("ข้อความลับที่ซ่อนไว้")
+        r._r.get_or_add_rPr().append(OxmlElement("w:vanish"))
+        doc.save(str(fp))
+
+        cert = run_gate(fp, profile_name="org-worksheet", no_render=True)
+        self.assertEqual(cert.final_status, "NOT_READY")
+        rids = {f.rule_id for f in cert.all_findings}
+        self.assertIn("PKG-05", rids)
+        self.assertIn("PKG-04", rids)
+
+    def test_fail_closed_cannot_waive_error_and_partial_is_conditional(self):
+        fp = _make_clean_worksheet(self.root / "clean_gate.docx")
+        # Even clean XML with --no-render must be CONDITIONAL (not READY!)
+        cert = run_gate(fp, profile_name="org-worksheet", no_render=True)
+        self.assertEqual(cert.final_status, "CONDITIONAL")
+        self.assertTrue(len(cert.unchecked_items) >= 2)
+
+        # Inject ERROR (thaiDistribute in org-worksheet) and try waiving it -> MUST STAY NOT_READY
+        doc = Document(str(fp))
+        p = doc.add_paragraph("ทดสอบจัดกระจายไทย")
+        p._p.get_or_add_pPr().append(parse_xml(f'<w:jc {nsdecls("w")} w:val="thaiDistribute"/>'))
+        doc.save(str(fp))
+        cert2 = run_gate(
+            fp,
+            profile_name="org-worksheet",
+            no_render=True,
+            waivers=[Waiver("FNT-11", "attempted illegal error waiver")],
+        )
+        self.assertEqual(cert2.final_status, "NOT_READY")
+
+    def test_profile_learner_and_catalog_generation(self):
+        fp = _make_clean_worksheet(self.root / "tpl.docx")
+        learned = learn_profile_from_docx(fp, "learned-test")
+        self.assertEqual(learned["typography"]["font_name"], "TH Sarabun New")
+        self.assertTrue(learned["typography"]["monochrome_only"])
+        md = generate_rules_catalog_md()
+        self.assertIn("`FNT-01`", md)
+        self.assertIn("`TBL-07`", md)
+        self.assertIn("`PKG-05`", md)
+
+    def test_metadata_last_modified_by_detected_by_pkg01(self):
+        fp = _make_clean_worksheet(self.root / "meta_lmb.docx")
+        doc = Document(str(fp))
+        doc.core_properties.author = "ทีมวิจัย"
+        doc.core_properties.last_modified_by = "WINDOWS 11"
+        doc.save(str(fp))
+
+        model = ingest_docx(fp)
+        self.assertEqual(model.metadata.get("lastModifiedBy"), "WINDOWS 11")
+        findings = run_all_xml_rules(model, self.prof)
+        self.assertTrue(any(f.rule_id == "PKG-01" and "lastModifiedBy" in f.message for f in findings))
+
+    def test_par01_preserves_sectpr_and_math_paragraphs(self):
+        fp = _make_clean_worksheet(self.root / "special_empty.docx")
+        doc = Document(str(fp))
+        # Add a second section (creates an empty paragraph holding <w:sectPr>)
+        doc.add_section()
+        doc.add_paragraph("ข้อความในส่วนที่สอง")
+        # Add an equation-only paragraph (<m:oMathPara>)
+        eq_p = doc.add_paragraph()
+        eq_p._p.append(
+            parse_xml(
+                '<m:oMathPara xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+                "<m:oMath><m:r><m:t>E=mc^2</m:t></m:r></m:oMath></m:oMathPara>"
+            )
+        )
+        # Add one genuinely empty spacer paragraph
+        doc.add_paragraph("")
+        doc.save(str(fp))
+
+        run_safe_fix(fp, self.prof, apply=True, only_rules={"PAR-01"})
+        doc_after = Document(str(fp))
+        self.assertEqual(len(doc_after.sections), 2, "Section break must not be deleted by PAR-01!")
+        self.assertIn("oMathPara", doc_after.element.xml, "Equation paragraph must not be deleted by PAR-01!")
+
+    def test_fnt03_fixes_inherited_style_bold_without_bcs(self):
+        fp = _make_clean_worksheet(self.root / "style_bcs.docx")
+        doc = Document(str(fp))
+        # Ensure Heading 1 style has <w:b/> without <w:bCs/>
+        h1_style = doc.styles["Heading 1"].element
+        rpr = h1_style.find(qn("w:rPr"))
+        if rpr is None:
+            rpr = OxmlElement("w:rPr")
+            h1_style.append(rpr)
+        for old in list(rpr.findall(qn("w:bCs"))):
+            rpr.remove(old)
+        if rpr.find(qn("w:b")) is None:
+            rpr.append(OxmlElement("w:b"))
+        p = doc.add_paragraph("หัวข้อที่สืบทอดตัวหนาจากสไตล์", style="Heading 1")
+        p._p.get_or_add_pPr().append(OxmlElement("w:keepNext"))
+        doc.save(str(fp))
+
+        rids_before = {f.rule_id for f in run_all_xml_rules(ingest_docx(fp), self.prof)}
+        self.assertIn("FNT-03", rids_before)
+
+        run_safe_fix(fp, self.prof, apply=True, only_rules={"FNT-03"})
+        rids_after = {f.rule_id for f in run_all_xml_rules(ingest_docx(fp), self.prof)}
+        self.assertNotIn("FNT-03", rids_after)
+
+    def test_tbl07_gridspan_total_row_and_landscape_section(self):
+        fp = _make_clean_worksheet(self.root / "gridspan_land.docx")
+        doc = Document(str(fp))
+        # Add landscape section 2 with a wide table whose total row merges cols 0+1
+        from docx.enum.section import WD_ORIENT
+        from docx.shared import Cm
+
+        sec2 = doc.add_section()
+        sec2.orientation = WD_ORIENT.LANDSCAPE
+        sec2.page_width = Cm(29.7)
+        sec2.page_height = Cm(21.0)
+        sec2.left_margin = Cm(2.54)
+        sec2.right_margin = Cm(2.54)
+
+        tbl = doc.add_table(rows=4, cols=3)
+        tblPr = tbl._tbl.tblPr
+        tblPr.append(parse_xml(f'<w:tblW {nsdecls("w")} w:w="13000" w:type="dxa"/>'))
+        tblPr.append(parse_xml(f'<w:tblLayout {nsdecls("w")} w:type="fixed"/>'))
+        for gc in tbl._tbl.tblGrid.findall(qn("w:gridCol")):
+            gc.set(qn("w:w"), "4333")
+        rows_data = [
+            ["รหัส", "รายการ", "ยอดเงิน"],
+            ["01", "ค่าวัสดุ", "120"],
+            ["02", "ค่าอุปกรณ์", "180"],
+            ["รวมทั้งสิ้น", "", "300"],
+        ]
+        for ri, row in enumerate(tbl.rows):
+            trPr = row._tr.get_or_add_trPr()
+            trPr.append(OxmlElement("w:cantSplit"))
+            if ri == 0:
+                trPr.append(OxmlElement("w:tblHeader"))
+            for ci, val in enumerate(rows_data[ri]):
+                row.cells[ci].paragraphs[0].text = val
+        # Merge cols 0 and 1 on total row
+        tbl.cell(3, 0).merge(tbl.cell(3, 1))
+        tbl.cell(3, 0).paragraphs[0].text = "รวมทั้งสิ้น"
+        doc.save(str(fp))
+
+        findings = run_all_xml_rules(ingest_docx(fp), self.prof)
+        tbl07 = [f for f in findings if f.rule_id == "TBL-07"]
+        tbl02_overflow = [f for f in findings if f.rule_id == "TBL-02" and "overflow" in f.root_cause_key]
+        self.assertEqual(tbl07, [], f"False TBL-07 on gridSpan total row: {tbl07}")
+        self.assertEqual(tbl02_overflow, [], f"False TBL-02 width overflow in landscape section: {tbl02_overflow}")
+
+    def test_format_book_turns_messy_docx_into_clean_doc(self):
+        messy = self.root / "messy.docx"
+        doc = Document()
+        doc.core_properties.author = "User"
+        p1 = doc.add_heading("หัวข้อทดสอบจัดรูปเล่ม", level=2)
+        p2 = doc.add_paragraph()
+        p2._p.get_or_add_pPr().append(parse_xml(f'<w:jc {nsdecls("w")} w:val="thaiDistribute"/>'))
+        r = p2.add_run("  ข้อความที่มี  ช่องว่างซ้อน ต่าง ๆ และสระอ\u0e4d\u0e32")
+        r._r.get_or_add_rPr().append(parse_xml(f'<w:rFonts {nsdecls("w")} w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Tahoma"/>'))
+        r._r.get_or_add_rPr().append(OxmlElement("w:b"))
+        doc.add_paragraph("")
+        tbl = doc.add_table(rows=2, cols=2)
+        tbl.cell(0, 0).text = "หัวข้อ"
+        tbl.cell(0, 1).text = "ค่า"
+        tbl.cell(1, 0).text = "ก"
+        tbl.cell(1, 1).text = "100"
+        doc.save(str(messy))
+
+        out = self.root / "formatted.docx"
+        rep = format_book_docx(messy, self.prof, output_path=out, apply=True)
+        self.assertTrue(out.exists())
+        self.assertGreater(len(rep.actions), 0)
+
+        model = ingest_docx(out)
+        self.assertTrue(model.coverage.is_complete, model.coverage.mismatches())
+        findings = run_all_xml_rules(model, self.prof)
+        errs_warns = [f for f in findings if f.severity in {"ERROR", "WARN"}]
+        self.assertEqual(errs_warns, [], f"Formatted doc should have 0 ERROR/WARN, got: {errs_warns}")
+
+    def test_merge_docx_files_with_images_hyperlinks_and_toc(self):
+        from docx.opc.constants import RELATIONSHIP_TYPE as RT
+        from PIL import Image
+
+        img_path = self.root / "sample.png"
+        Image.new("RGB", (60, 40), (30, 120, 200)).save(img_path)
+
+        f_cover = self.root / "01_cover.docx"
+        d1 = Document()
+        d1.add_paragraph("หน้าปกรายงานทดสอบระบบรวมเล่ม")
+        d1.save(str(f_cover))
+
+        f_ch1 = self.root / "02_ch1.docx"
+        d2 = Document()
+        d2.add_heading("บทที่ 1 บทนำ", level=1)
+        p = d2.add_paragraph("เนื้อหาบทที่หนึ่งพร้อมรูปภาพและลิงก์อ้างอิง")
+        # Add external hyperlink
+        rid = p.part.relate_to("https://example.org", RT.HYPERLINK, is_external=True)
+        h = OxmlElement("w:hyperlink")
+        h.set(qn("r:id"), rid)
+        hr = OxmlElement("w:r")
+        ht = OxmlElement("w:t")
+        ht.text = "Example"
+        hr.append(ht)
+        h.append(hr)
+        p._p.append(h)
+        # Add image
+        d2.add_picture(str(img_path))
+        d2.save(str(f_ch1))
+
+        f_appx = self.root / "03_appendix.docx"
+        d3 = Document()
+        d3.add_heading("ภาคผนวก ก ตารางแนวนอน", level=1)
+        d3.add_paragraph("ข้อมูลภาคผนวก")
+        d3.save(str(f_appx))
+
+        merged_out = self.root / "book_merged.docx"
+        rep = merge_docx_files(
+            [
+                MergeItem(str(f_cover), role="cover"),
+                MergeItem(str(f_ch1), role="body"),
+                MergeItem(str(f_appx), role="appendix", orientation="landscape"),
+            ],
+            merged_out,
+            self.prof,
+            insert_toc=True,
+            format_after_merge=True,
+        )
+        self.assertTrue(merged_out.exists())
+        self.assertEqual(rep.items_merged, 3)
+        self.assertEqual(rep.images_copied, 1)
+        self.assertEqual(rep.hyperlinks_copied, 1)
+        self.assertTrue(rep.toc_inserted)
+        self.assertTrue(rep.formatted)
+
+        model = ingest_docx(merged_out)
+        self.assertTrue(model.coverage.is_complete, model.coverage.mismatches())
+        self.assertGreaterEqual(model.coverage.images_count, 1)
+        all_txt = "\n".join(p.text for p in model.all_paragraphs())
+        self.assertIn("หน้าปกรายงานทดสอบระบบรวมเล่ม", all_txt)
+        self.assertIn("บทที่ 1 บทนำ", all_txt)
+        self.assertIn("ภาคผนวก ก ตารางแนวนอน", all_txt)
+        self.assertEqual(model.sections[-1].orientation, "landscape")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,6 @@
+{
+  "name": "report-th-simple-footer",
+  "description": "รายงานสั้น: เลขหน้ากึ่งกลางท้ายกระดาษ ส่วนหน้าใช้เลขโรมันเล็ก ขอบ 1 นิ้วทุกด้าน",
+  "page": {"size": "A4", "top_cm": 2.54, "bottom_cm": 2.54, "left_cm": 2.54, "right_cm": 2.54, "header_cm": 1.27, "footer_cm": 1.27},
+  "numbering": {"front": "lowerRoman", "position": "footer-center"}
+}

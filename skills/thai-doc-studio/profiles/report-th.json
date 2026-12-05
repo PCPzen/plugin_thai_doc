@@ -1,0 +1,85 @@
+{
+  "name": "report-th",
+  "description": "รายงานรายวิชาทั่วไป (A4, TH Sarabun New 16 pt, ขอบซ้าย 1.5 นิ้ว ที่เหลือ 1 นิ้ว, เลขหน้ามุมขวาบน)",
+  "page": {
+    "size": "A4",
+    "top_cm": 2.54,
+    "bottom_cm": 2.54,
+    "left_cm": 3.81,
+    "right_cm": 2.54,
+    "header_cm": 1.27,
+    "footer_cm": 1.27
+  },
+  "font": {
+    "name": "TH Sarabun New",
+    "alt_name": "TH SarabunPSK",
+    "code": "Courier New"
+  },
+  "size": {
+    "body": 16,
+    "h1": 20,
+    "h2": 18,
+    "h3": 16,
+    "caption": 16,
+    "table": 14,
+    "note": 14,
+    "cover_title": 22,
+    "cover": 16,
+    "toc": 16,
+    "page_number": 16
+  },
+  "paragraph": {
+    "alignment": "thaiDistribute",
+    "first_line_cm": 1.27,
+    "line_spacing": 1.0,
+    "space_after_pt": 6,
+    "space_before_pt": 0
+  },
+  "heading": {
+    "h1_align": "center",
+    "chapter_label": "บทที่",
+    "number_h2": true,
+    "h1_space_after": 12,
+    "h2_space_before": 12,
+    "h2_space_after": 6,
+    "h3_space_before": 6,
+    "h3_space_after": 3
+  },
+  "caption": {
+    "table_label": "ตารางที่",
+    "figure_label": "ภาพที่",
+    "table_align": "left",
+    "figure_align": "center"
+  },
+  "table": {
+    "style": "three-line",
+    "header_bold": true
+  },
+  "numbering": {
+    "front": "thaiLetters",
+    "position": "header-right"
+  },
+  "toc": {
+    "levels": "1-3",
+    "title": "สารบัญ",
+    "tables_title": "สารบัญตาราง",
+    "figures_title": "สารบัญภาพ"
+  },
+  "labels": {
+    "report": "รายงาน",
+    "thesis": "วิทยานิพนธ์",
+    "subject": "เรื่อง",
+    "course": "รายวิชา",
+    "by": "จัดทำโดย",
+    "submitted_to": "เสนอ",
+    "advisor_prefix": "",
+    "appendix": "ภาคผนวก",
+    "student_id": "รหัสนักศึกษา"
+  },
+  "references_titles": [
+    "บรรณานุกรม",
+    "เอกสารอ้างอิง",
+    "References",
+    "Bibliography"
+  ]
+}
