@@ -79,7 +79,12 @@ def run_gate(
     strictness: str | None = None,
     external_pdf: str | Path | None = None,
     png_dir: str | Path | None = None,
+    pdf_out: str | Path | None = None,
     no_render: bool = False,
+    pages: str | None = None,
+    smart_sample: bool = False,
+    use_cache: bool = True,
+    update_toc: bool = False,
     waivers: list[Waiver] | None = None,
     visual_notes: str | None = None,
 ) -> ExportCertificate:
@@ -147,8 +152,12 @@ def run_gate(
     else:
         gates.append(GateStatus("G1", "ข้อมูล/ตัวเลข/Placeholder", "PASS", "ไม่พบ Placeholder ค้างและตัวเลขแถวรวมถูกต้อง"))
 
-    # --- G2: Structural XML Rules (FNT / PAR / TBL) ---
-    g2_items = [f for f in xml_findings if f.rule_id.startswith(("FNT-", "PAR-", "TBL-")) and f.rule_id != "TBL-07"]
+    # --- G2: Structural XML Rules (FNT / PAR / TBL / DUP / CLR / ACA / XREF) ---
+    g2_items = [
+        f
+        for f in xml_findings
+        if f.rule_id.startswith(("FNT-", "PAR-", "TBL-", "DUP-", "CLR-", "ACA-", "XREF-")) and f.rule_id != "TBL-07"
+    ]
     g2_e, g2_w, g2_i = _split_waived(g2_items)
     if g2_e:
         gates.append(GateStatus("G2", "ฟอร์แมตโครงสร้าง XML", "FAIL", f"ERROR {len(g2_e)} · WARN {len(g2_w)}"))
@@ -158,7 +167,18 @@ def run_gate(
         gates.append(GateStatus("G2", "ฟอร์แมตโครงสร้าง XML", "PASS", f"ผ่านครบทุกกฎ XML (INFO {len(g2_i)})"))
 
     # --- G3: Real Render & Round-Trip ---
-    rnd: RenderResult = run_render_gate(model, profile, external_pdf=external_pdf, png_dir=png_dir, no_render=no_render)
+    rnd: RenderResult = run_render_gate(
+        model,
+        profile,
+        external_pdf=external_pdf,
+        png_dir=png_dir,
+        pdf_out=pdf_out,
+        no_render=no_render,
+        pages=pages,
+        smart_sample=smart_sample,
+        use_cache=use_cache,
+        update_toc=update_toc,
+    )
     all_findings.extend(rnd.findings)
     g3_e, g3_w, _ = _split_waived(rnd.findings)
     if rnd.status == "UNAVAILABLE":
@@ -247,7 +267,7 @@ def format_certificate(cert: ExportCertificate) -> str:
 
     lines = [
         "======================================================================",
-        "EXPORT CERTIFICATE — THAI DOC STUDIO v2.1",
+        "EXPORT CERTIFICATE — THAI DOC STUDIO v3.1",
         "======================================================================",
         f"ไฟล์      : {cert.file_name}   sha256: {cert.sha256[:16]}...",
         f"โปรไฟล์   : {cert.profile_name} / {cert.strictness}   กฎเวอร์ชัน: {cert.rules_version}",
@@ -282,4 +302,27 @@ def format_certificate(cert: ExportCertificate) -> str:
     if cert.contact_sheet_path:
         lines.append(f"Contact Sheet: {cert.contact_sheet_path}")
     lines.append("======================================================================")
+    return "\n".join(lines)
+
+
+def format_certificate_compact(cert: ExportCertificate) -> str:
+    """Token-efficient (~70% shorter) Export Certificate for agent loops while preserving all fail-closed facts."""
+    gate_str = " ".join(f"{g.gate_id}:{g.status}" for g in cert.gates)
+    lines = [
+        f"[THAIKIT v{cert.rules_version}] {cert.file_name} | status={cert.final_status} | profile={cert.profile_name}/{cert.strictness}",
+        f"GATES: {gate_str}",
+        f"RENDER: {cert.render_summary}",
+        f"COV: {cert.coverage_summary}",
+    ]
+    if cert.top_findings:
+        lines.append(f"TRIAGE ({len(cert.top_findings)}):")
+        for f in cert.top_findings:
+            fix = " [fixable]" if f.auto_fixable else ""
+            lines.append(f"  - {f.severity} {f.rule_id}@{f.location}: {f.message[:110]}{fix}")
+    if cert.unchecked_items:
+        lines.append("UNCHECKED: " + " | ".join(cert.unchecked_items))
+    if cert.grouped_info:
+        lines.append("INFO: " + ", ".join(f"{k}({v})" for k, v in cert.grouped_info.items()))
+    if cert.contact_sheet_path:
+        lines.append(f"SHEET: {cert.contact_sheet_path}")
     return "\n".join(lines)

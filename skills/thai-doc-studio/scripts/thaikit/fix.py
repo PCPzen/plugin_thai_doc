@@ -17,16 +17,24 @@ from .normalize import normalize_thai
 
 ALLOW_LIST = {
     "FNT-03",  # sync bCs/iCs with b/i on Thai runs
-    "FNT-04",  # sync szCs with sz
+    "FNT-04",  # sync szCs with sz (incl. SDT/TOC runs & TOC styles)
     "FNT-06",  # add w:lang th-TH
     "FNT-11",  # replace thaiDistribute with left (when profile forbids it)
     "PAR-01",  # remove empty spacer paragraphs
     "PAR-05",  # add keepNext to headings
     "PAR-07",  # normalize decomposed Sara Am, ZWSP/BOM, double space, space before ๆ/ฯ
+    "TBL-02",  # proportionally scale oversized tables to fit printable width (opt-in --fit-tables)
     "TBL-03",  # add tblHeader to data table first row
     "TBL-04",  # add cantSplit to table rows
+    "TBL-09",  # unify border & cell margin style across bordered data tables (opt-in --unify-table-style)
     "PKG-01",  # clear default machine metadata creator/lastModifiedBy
+    "CLR-01",  # convert colored text, styles/TOC, table shadings & borders to pure B&W (opt-in --bw)
+    "DUP-01",  # merge split tables separated by identical headings & remove adjacent dup headings (opt-in --merge-split-tables)
+    "LAY-01",  # add keepNext to table Row 0 & caption/step headings to prevent orphaned headers/headings (opt-in --prevent-orphans)
+    "TOC-01",  # wire LOT/LOF TableCaption/FigureCaption & restore missing _Toc bookmarks (opt-in --wire-lot-lof / --repair-toc)
 }
+
+DEFAULT_FIX_RULES = ALLOW_LIST - {"CLR-01", "DUP-01", "TBL-02", "TBL-09", "LAY-01", "TOC-01"}
 
 THAI_RE = re.compile(r"[\u0E00-\u0E7F]")
 
@@ -44,6 +52,7 @@ class FixAction:
 class FixReport:
     target_path: str
     dry_run: bool
+    saved_path: str | None = None
     backup_path: str | None = None
     log_path: str | None = None
     actions: list[FixAction] = field(default_factory=list)
@@ -51,6 +60,7 @@ class FixReport:
     def to_dict(self) -> dict[str, Any]:
         return {
             "target_path": self.target_path,
+            "saved_path": self.saved_path or self.target_path,
             "dry_run": self.dry_run,
             "backup_path": self.backup_path,
             "log_path": self.log_path,
@@ -83,16 +93,63 @@ def _is_special_empty_paragraph(p_el) -> bool:
     return False
 
 
+def _is_grayscale_hex(val: str | None) -> bool:
+    if not val:
+        return True
+    v = val.strip().upper().lstrip("#")
+    if v in ("", "AUTO", "NONE", "TRANSPARENT"):
+        return True
+    if len(v) == 6 and all(c in "0123456789ABCDEF" for c in v):
+        return v[0:2] == v[2:4] == v[4:6]
+    return False
+
+
+def _p_plain_text(p_el) -> str:
+    return "".join(t.text or "" for t in p_el.iter(qn("w:t"))).strip()
+
+
+def _resolve_unlocked_out_path(src: Path) -> Path:
+    """Return a non-colliding `<stem>_vNext.docx` path when `src` is locked by Microsoft Word."""
+    cand = src.with_name(f"{src.stem}_vNext{src.suffix}")
+    idx = 2
+    while cand.exists():
+        cand = src.with_name(f"{src.stem}_vNext{idx}{src.suffix}")
+        idx += 1
+    return cand
+
+
 def run_safe_fix(
     docx_path: str | Path,
     profile: dict[str, Any],
     *,
     apply: bool = False,
     only_rules: set[str] | None = None,
+    bw: bool = False,
+    merge_split_tables: bool = False,
+    fit_tables: bool = False,
+    prevent_orphans: bool = False,
+    wire_lot_lof: bool = False,
+    repair_toc: bool = False,
+    unify_table_style: bool = False,
 ) -> FixReport:
     """Plan or apply allow-listed safe XML/text fixes without ever modifying prose meaning or numbers."""
     src = Path(docx_path)
-    enabled = ALLOW_LIST if not only_rules else (ALLOW_LIST & {r.upper() for r in only_rules})
+    if only_rules:
+        enabled = ALLOW_LIST & {r.upper() for r in only_rules}
+    else:
+        enabled = set(DEFAULT_FIX_RULES)
+    if bw:
+        enabled.add("CLR-01")
+    if merge_split_tables:
+        enabled.add("DUP-01")
+    if fit_tables:
+        enabled.add("TBL-02")
+    if prevent_orphans:
+        enabled.add("LAY-01")
+    if wire_lot_lof or repair_toc:
+        enabled.add("TOC-01")
+    if unify_table_style:
+        enabled.add("TBL-09")
     report = FixReport(target_path=str(src), dry_run=not apply)
     doc = Document(str(src))
 
@@ -282,13 +339,384 @@ def run_safe_fix(
             if apply:
                 cp.last_modified_by = ""
 
+    # 3b. FNT-04 inside <w:sdt> (TOC / Structured Document Tags)
+    if "FNT-04" in enabled:
+        for sdt_idx, sdt_el in enumerate(doc.element.body.findall(f".//{qn('w:sdt')}"), start=1):
+            for r_idx, r_el in enumerate(sdt_el.findall(f".//{qn('w:r')}"), start=1):
+                rpr = r_el.find(qn("w:rPr"))
+                if rpr is None:
+                    continue
+                sz_el = rpr.find(qn("w:sz"))
+                szcs_el = rpr.find(qn("w:szCs"))
+                if sz_el is not None and sz_el.get(qn("w:val")):
+                    v = sz_el.get(qn("w:val"))
+                    if szcs_el is None or szcs_el.get(qn("w:val")) != v:
+                        report.actions.append(FixAction("FNT-04", f"sdt#{sdt_idx}.r{r_idx}", f"ซิงก์ w:szCs={v} ในสารบัญ/SDT"))
+                        if apply:
+                            if szcs_el is None:
+                                szcs_el = OxmlElement("w:szCs")
+                                rpr.append(szcs_el)
+                            szcs_el.set(qn("w:val"), v)
+
+    # 4. DUP-01 (--merge-split-tables): Merge split tables separated by identical repeated headings (no '(ต่อ)')
+    if "DUP-01" in enabled:
+        body_el = doc.element.body
+        children = list(body_el)
+        i = 0
+        while i + 3 < len(children):
+            e0, e1, e2, e3 = children[i], children[i + 1], children[i + 2], children[i + 3]
+            if e0.tag == qn("w:p") and e1.tag == qn("w:tbl") and e2.tag == qn("w:p") and e3.tag == qn("w:tbl"):
+                t0 = re.sub(r"\s+", " ", _p_plain_text(e0)).strip()
+                t2 = re.sub(r"\s+", " ", _p_plain_text(e2)).strip()
+                if t0 and t0 == t2 and "(ต่อ)" not in t2 and len(t0) >= 8:
+                    report.actions.append(
+                        FixAction("DUP-01", f"body[{i+2}]", f"รวมตารางที่แตกข้ามหน้าและลบหัวข้อซ้ำ '{t2[:45]}'")
+                    )
+                    if apply:
+                        e1_rows = e1.findall(qn("w:tr"))
+                        e3_rows = e3.findall(qn("w:tr"))
+                        e1_hdr = _p_plain_text(e1_rows[0]) if e1_rows else ""
+                        for tr in e3_rows:
+                            if e1_hdr and _p_plain_text(tr) == e1_hdr:
+                                continue
+                            e1.append(tr)
+                        body_el.remove(e2)
+                        body_el.remove(e3)
+                        children = list(body_el)
+                        continue
+            i += 1
+
+    # 5. TBL-02 (--fit-tables): Scale oversized table widths to fit strictly inside printable width
+    if "TBL-02" in enabled:
+        sec0 = doc.sections[0]
+        printable_twips = int(round((sec0.page_width.cm - sec0.left_margin.cm - sec0.right_margin.cm) * 567.0)) - 60
+        for t_idx, tbl_el in enumerate(doc.element.body.findall(f".//{qn('w:tbl')}"), start=1):
+            grid = tbl_el.find(qn("w:tblGrid"))
+            if grid is None:
+                continue
+            gcols = grid.findall(qn("w:gridCol"))
+            widths = [int(gc.get(qn("w:w")) or 0) for gc in gcols]
+            total_w = sum(widths)
+            if total_w > printable_twips and total_w > 0 and printable_twips > 1000:
+                scale = printable_twips / total_w
+                new_widths = [max(300, int(w * scale)) for w in widths]
+                diff = printable_twips - sum(new_widths)
+                new_widths[-1] = max(300, new_widths[-1] + diff)
+                report.actions.append(
+                    FixAction("TBL-02", f"table#{t_idx}", f"ย่อความกว้างตารางจาก {total_w/567:.2f} ซม. เป็น {sum(new_widths)/567:.2f} ซม.")
+                )
+                if apply:
+                    for gc, nw in zip(gcols, new_widths):
+                        gc.set(qn("w:w"), str(nw))
+                    tbl_pr = tbl_el.find(qn("w:tblPr"))
+                    if tbl_pr is not None:
+                        tw = tbl_pr.find(qn("w:tblW"))
+                        if tw is not None and (tw.get(qn("w:type")) or "dxa") == "dxa":
+                            tw.set(qn("w:w"), str(sum(new_widths)))
+                    for tr in tbl_el.findall(qn("w:tr")):
+                        c_pos = 0
+                        for tc in tr.findall(qn("w:tc")):
+                            tc_pr = tc.find(qn("w:tcPr"))
+                            span = 1
+                            if tc_pr is not None:
+                                gs = tc_pr.find(qn("w:gridSpan"))
+                                if gs is not None and gs.get(qn("w:val")):
+                                    span = int(gs.get(qn("w:val")))
+                                tcw = tc_pr.find(qn("w:tcW"))
+                                if tcw is not None and (tcw.get(qn("w:type")) or "dxa") == "dxa":
+                                    cell_w = sum(new_widths[c_pos : c_pos + span])
+                                    if cell_w > 0:
+                                        tcw.set(qn("w:w"), str(cell_w))
+                            c_pos += span
+
+    # 6. CLR-01 (--bw): Pure Black & White Academic Print Mode (document + styles + headers/footers)
+    if "CLR-01" in enabled:
+        theme_attrs = [
+            qn("w:themeColor"), qn("w:themeTint"), qn("w:themeShade"),
+            qn("w:themeFill"), qn("w:themeFillTint"), qn("w:themeFillShade"),
+        ]
+        border_tags = {
+            qn("w:top"), qn("w:bottom"), qn("w:left"), qn("w:right"),
+            qn("w:insideH"), qn("w:insideV"), qn("w:between"), qn("w:bar"),
+        }
+        xml_roots = [("document", doc.element.body), ("styles", doc.styles.element)]
+        for s_i, sec in enumerate(doc.sections, start=1):
+            xml_roots.append((f"header#{s_i}", sec.header._element))
+            xml_roots.append((f"footer#{s_i}", sec.footer._element))
+
+        for root_name, root_el in xml_roots:
+            c_cnt = s_cnt = b_cnt = 0
+            for el in root_el.iter(qn("w:color")):
+                old_v = el.get(qn("w:val"), "")
+                had_t = any(a in el.attrib for a in theme_attrs)
+                if old_v.upper() != "000000" or had_t:
+                    c_cnt += 1
+                    if apply:
+                        el.set(qn("w:val"), "000000")
+                        for a in theme_attrs:
+                            el.attrib.pop(a, None)
+            for el in root_el.iter(qn("w:shd")):
+                old_f = el.get(qn("w:fill"), "")
+                had_t = any(a in el.attrib for a in theme_attrs)
+                if (old_f and not _is_grayscale_hex(old_f)) or had_t:
+                    s_cnt += 1
+                    if apply:
+                        for a in theme_attrs:
+                            el.attrib.pop(a, None)
+                        if old_f and not _is_grayscale_hex(old_f):
+                            el.set(qn("w:fill"), "F2F2F2")
+            for el in root_el.iter():
+                if el.tag in border_tags:
+                    old_c = el.get(qn("w:color"), "")
+                    had_t = any(a in el.attrib for a in theme_attrs)
+                    if (old_c and not _is_grayscale_hex(old_c)) or had_t:
+                        b_cnt += 1
+                        if apply:
+                            for a in theme_attrs:
+                                el.attrib.pop(a, None)
+                            if old_c and not _is_grayscale_hex(old_c):
+                                el.set(qn("w:color"), "000000")
+            if c_cnt or s_cnt or b_cnt:
+                report.actions.append(
+                    FixAction("CLR-01", root_name, f"แปลงสีเป็นขาว-ดำล้วน (ข้อความ {c_cnt}, พื้นหลัง {s_cnt}, เส้นขอบ {b_cnt})")
+                )
+
+        # Ensure TOC/Hyperlink/Heading styles explicitly enforce #000000 and no blue hyperlink underline
+        for st in doc.styles.element.findall(qn("w:style")):
+            sid = st.get(qn("w:styleId")) or ""
+            if sid in {"Normal", "Hyperlink", "FollowedHyperlink", "TOCHeading", "Title", "Subtitle"} or sid.startswith(("TOC", "Heading")):
+                rpr = st.find(qn("w:rPr"))
+                if rpr is None:
+                    if apply:
+                        rpr = OxmlElement("w:rPr")
+                        st.append(rpr)
+                    else:
+                        continue
+                col = rpr.find(qn("w:color"))
+                if col is None or (col.get(qn("w:val")) or "").upper() != "000000":
+                    report.actions.append(FixAction("CLR-01", f"style:{sid}", f"บังคับสีดำ #000000 ให้สไตล์ '{sid}'"))
+                    if apply:
+                        if col is None:
+                            col = OxmlElement("w:color")
+                            rpr.append(col)
+                        col.set(qn("w:val"), "000000")
+                        for a in theme_attrs:
+                            col.attrib.pop(a, None)
+                if sid in {"Hyperlink", "FollowedHyperlink"} and rpr.find(qn("w:u")) is not None:
+                    if apply:
+                        rpr.remove(rpr.find(qn("w:u")))
+
+    # 6b. Sync w:sz == w:szCs on TOC styles in styles.xml so FNT-04 stays 0 after Word updates TOC
+    if "FNT-04" in enabled:
+        for st in doc.styles.element.findall(qn("w:style")):
+            sid = st.get(qn("w:styleId")) or ""
+            if sid.startswith("TOC"):
+                rpr = st.find(qn("w:rPr"))
+                if rpr is not None:
+                    sz_el = rpr.find(qn("w:sz"))
+                    szcs_el = rpr.find(qn("w:szCs"))
+                    if sz_el is not None and sz_el.get(qn("w:val")):
+                        v = sz_el.get(qn("w:val"))
+                        if szcs_el is None or szcs_el.get(qn("w:val")) != v:
+                            report.actions.append(FixAction("FNT-04", f"style:{sid}", f"ซิงก์ w:szCs={v} ในสไตล์ '{sid}'"))
+                            if apply:
+                                if szcs_el is None:
+                                    szcs_el = OxmlElement("w:szCs")
+                                    rpr.append(szcs_el)
+                                szcs_el.set(qn("w:val"), v)
+
+    # 7. LAY-01 (--prevent-orphans): Keep table header Row 0 & caption/step headings attached to following content
+    if "LAY-01" in enabled:
+        def _ensure_kn(p_el) -> bool:
+            ppr = p_el.find(qn("w:pPr"))
+            if ppr is None:
+                if apply:
+                    ppr = OxmlElement("w:pPr")
+                    p_el.insert(0, ppr)
+                else:
+                    return True
+            if ppr.find(qn("w:keepNext")) is None:
+                if apply:
+                    ppr.append(OxmlElement("w:keepNext"))
+                return True
+            return False
+
+        cap_cnt = 0
+        for p_el in doc.element.body.findall(qn("w:p")):
+            txt = _p_plain_text(p_el)
+            if txt.startswith(("ตารางที่ ", "ขั้นที่", "ขั้นตอนที่ ", "ตอนที่ ", "ส่วนที่ ", "เกณฑ์การประเมิน")):
+                if _ensure_kn(p_el):
+                    cap_cnt += 1
+        tbl_kn_cnt = 0
+        for tbl_el in doc.element.body.findall(f".//{qn('w:tbl')}"):
+            rows = tbl_el.findall(qn("w:tr"))
+            if len(rows) < 2:
+                continue
+            changed = False
+            for tc in rows[0].findall(qn("w:tc")):
+                for p_el in tc.findall(qn("w:p")):
+                    if _ensure_kn(p_el):
+                        changed = True
+            if changed:
+                tbl_kn_cnt += 1
+        if cap_cnt or tbl_kn_cnt:
+            report.actions.append(
+                FixAction("LAY-01", "document", f"เพิ่ม keepNext ป้องกันหัวตาราง/หัวข้อค้างเดี่ยว (หัวตาราง {tbl_kn_cnt}, หัวข้อ/คำบรรยาย {cap_cnt})")
+            )
+
+    # 8. TOC-01 (--wire-lot-lof / --repair-toc): Wire TableCaption/FigureCaption LOT/LOF & restore missing _Toc bookmarks
+    if "TOC-01" in enabled:
+        body_el = doc.element.body
+        children = list(body_el)
+        # Find where main body starts (after front-matter TOC)
+        body_start = 0
+        for idx, el in enumerate(children):
+            if idx > 15 and el.tag == qn("w:p") and _p_plain_text(el).startswith(("บทที่ 1", "1. บทนำ")):
+                body_start = idx
+                break
+
+        if wire_lot_lof or (only_rules and "TOC-01" in enabled):
+            # Ensure TableCaption & FigureCaption styles exist
+            existing_sids = {s.get(qn("w:styleId")) for s in doc.styles.element.findall(qn("w:style"))}
+            for sid in ("TableCaption", "FigureCaption"):
+                if sid not in existing_sids and apply:
+                    st = OxmlElement("w:style")
+                    st.set(qn("w:type"), "paragraph")
+                    st.set(qn("w:styleId"), sid)
+                    st.set(qn("w:customStyle"), "1")
+                    nm = OxmlElement("w:name")
+                    nm.set(qn("w:val"), sid)
+                    st.append(nm)
+                    bo = OxmlElement("w:basedOn")
+                    bo.set(qn("w:val"), "Normal")
+                    st.append(bo)
+                    doc.styles.element.append(st)
+
+            t_tagged = f_tagged = 0
+            for idx, el in enumerate(children):
+                if idx < body_start or el.tag != qn("w:p"):
+                    continue
+                txt = _p_plain_text(el)
+                if not txt or "(ต่อ)" in txt:
+                    continue
+                tgt_sid = None
+                if re.match(r"^ตารางที่\s+[ก-ฮ0-9]+", txt):
+                    tgt_sid = "TableCaption"
+                    t_tagged += 1
+                elif re.match(r"^ภาพที่\s+[ก-ฮ0-9]+", txt):
+                    tgt_sid = "FigureCaption"
+                    f_tagged += 1
+                if tgt_sid and apply:
+                    ppr = el.find(qn("w:pPr"))
+                    if ppr is None:
+                        ppr = OxmlElement("w:pPr")
+                        el.insert(0, ppr)
+                    ps = ppr.find(qn("w:pStyle"))
+                    if ps is None:
+                        ps = OxmlElement("w:pStyle")
+                        ppr.insert(0, ps)
+                    ps.set(qn("w:val"), tgt_sid)
+
+            for idx, el in enumerate(children[:body_start]):
+                if el.tag == qn("w:p"):
+                    txt = _p_plain_text(el)
+                    if txt == "สารบัญตาราง" and idx + 1 < body_start and apply:
+                        for instr in children[idx + 1].iter(qn("w:instrText")):
+                            if instr.text and "TOC" in instr.text:
+                                instr.text = ' TOC \\h \\z \\t "TableCaption,1" '
+                    elif txt == "สารบัญภาพ" and idx + 1 < body_start and apply:
+                        for instr in children[idx + 1].iter(qn("w:instrText")):
+                            if instr.text and "TOC" in instr.text:
+                                instr.text = ' TOC \\h \\z \\t "FigureCaption,1" '
+            if t_tagged or f_tagged:
+                report.actions.append(FixAction("TOC-01", "LOT/LOF", f"ผูกสไตล์สารบัญตาราง ({t_tagged}) และสารบัญภาพ ({f_tagged})"))
+
+        if repair_toc or (only_rules and "TOC-01" in enabled):
+            existing_bms = {b.get(qn("w:name")) for b in body_el.iter(qn("w:bookmarkStart")) if b.get(qn("w:name"))}
+            max_bm_id = max([int(b.get(qn("w:id")) or 0) for b in body_el.iter(qn("w:bookmarkStart"))] + [500])
+            repaired = 0
+            for idx, el in enumerate(children[:body_start]):
+                if el.tag != qn("w:p"):
+                    continue
+                bm_name = None
+                for instr in el.iter(qn("w:instrText")):
+                    if instr.text and "_Toc" in instr.text:
+                        m = re.search(r"(_Toc\d+)", instr.text)
+                        if m and m.group(1) not in existing_bms:
+                            bm_name = m.group(1)
+                if not bm_name:
+                    continue
+                clean_h = re.sub(r"(Error!.*|\.{2,}.*|\d+)$", "", _p_plain_text(el)).strip()
+                if len(clean_h) < 4:
+                    continue
+                pref = clean_h[:20]
+                for b_el in children[body_start:]:
+                    if b_el.tag == qn("w:p") and _p_plain_text(b_el).startswith(pref):
+                        repaired += 1
+                        if apply:
+                            max_bm_id += 1
+                            bs = OxmlElement("w:bookmarkStart")
+                            bs.set(qn("w:id"), str(max_bm_id))
+                            bs.set(qn("w:name"), bm_name)
+                            be = OxmlElement("w:bookmarkEnd")
+                            be.set(qn("w:id"), str(max_bm_id))
+                            pos = 1 if (len(b_el) > 0 and b_el[0].tag == qn("w:pPr")) else 0
+                            b_el.insert(pos, bs)
+                            b_el.append(be)
+                            existing_bms.add(bm_name)
+                        break
+            if repaired:
+                report.actions.append(FixAction("TOC-01", "TOC", f"กู้คืน Bookmark สารบัญที่หายไปจำนวน {repaired} จุด"))
+
+    # 9. TBL-09 (--unify-table-style): Harmonize single black 4-unit borders & standard cell margins across bordered data tables
+    if "TBL-09" in enabled:
+        unified = 0
+        for tbl_el in doc.element.body.findall(f".//{qn('w:tbl')}"):
+            tbl_pr = tbl_el.find(qn("w:tblPr"))
+            if tbl_pr is None:
+                continue
+            b_el = tbl_pr.find(qn("w:tblBorders"))
+            if b_el is not None and not any(ch.get(qn("w:val"), "none") not in {"none", "nil"} for ch in b_el):
+                continue  # skip borderless layout tables
+            unified += 1
+            if apply:
+                if b_el is not None:
+                    tbl_pr.remove(b_el)
+                new_b = OxmlElement("w:tblBorders")
+                for bn in ("top", "left", "bottom", "right", "insideH", "insideV"):
+                    be = OxmlElement(f"w:{bn}")
+                    be.set(qn("w:val"), "single")
+                    be.set(qn("w:sz"), "4")
+                    be.set(qn("w:space"), "0")
+                    be.set(qn("w:color"), "000000")
+                    new_b.append(be)
+                tbl_pr.append(new_b)
+                old_mar = tbl_pr.find(qn("w:tblCellMar"))
+                if old_mar is not None:
+                    tbl_pr.remove(old_mar)
+                new_mar = OxmlElement("w:tblCellMar")
+                for mn, mv in (("top", "60"), ("bottom", "60"), ("left", "100"), ("right", "100")):
+                    me = OxmlElement(f"w:{mn}")
+                    me.set(qn("w:w"), mv)
+                    me.set(qn("w:type"), "dxa")
+                    new_mar.append(me)
+                tbl_pr.append(new_mar)
+        if unified:
+            report.actions.append(FixAction("TBL-09", "tables", f"ปรับมาตรฐานเส้นขอบและระยะขอบเซลล์ให้สอดคล้องกันทั้งเล่ม ({unified} ตาราง)"))
+
     if apply and report.actions:
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         bak = src.with_name(f"{src.stem}.{ts}.bak{src.suffix}")
         shutil.copy2(src, bak)
         report.backup_path = str(bak)
-        doc.save(str(src))
-        log_path = src.with_name(f"{src.stem}.{ts}.fixlog.json")
+        dest = src
+        try:
+            doc.save(str(dest))
+        except PermissionError:
+            dest = _resolve_unlocked_out_path(src)
+            doc.save(str(dest))
+        report.saved_path = str(dest)
+        log_path = dest.with_name(f"{dest.stem}.{ts}.fixlog.json")
         log_path.write_text(json.dumps(report.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
         report.log_path = str(log_path)
 
@@ -298,6 +726,8 @@ def run_safe_fix(
 def format_fix_report(rep: FixReport) -> str:
     mode = "DRY-RUN (ยังไม่แก้ไฟล์)" if rep.dry_run else "APPLIED (แก้ไขและสำรองไฟล์แล้ว)"
     lines = [f"=== THAIKIT SAFE FIX [{mode}] ===", f"Target : {rep.target_path}", f"Changes: {len(rep.actions)}"]
+    if rep.saved_path and rep.saved_path != rep.target_path:
+        lines.append(f"SavedAs: {rep.saved_path} (ไฟล์ต้นฉบับถูกล็อกเปิดค้างอยู่ — บันทึกเป็นไฟล์ใหม่ให้อัตโนมัติ)")
     if rep.backup_path:
         lines.append(f"Backup : {rep.backup_path}")
     if rep.log_path:

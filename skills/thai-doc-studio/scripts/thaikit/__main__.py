@@ -6,10 +6,11 @@ import json
 import sys
 from pathlib import Path
 
+from .diagram import check_svg_overlaps
 from .doctor import format_doctor_report, run_doctor
 from .fix import format_fix_report, run_safe_fix
 from .format_book import format_book_docx, format_book_report
-from .gate import Waiver, format_certificate, run_gate
+from .gate import Waiver, format_certificate, format_certificate_compact, run_gate
 from .ingest import format_intake_report, ingest
 from .merge import MergeItem, format_merge_report, load_merge_manifest, merge_docx_files
 from .profiles import learn_profile_from_docx, list_profiles, load_profile, save_profile_yaml
@@ -39,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             pass
 
-    ap = argparse.ArgumentParser(prog="thaikit", description="Thai Doc Studio v2.1 CLI")
+    ap = argparse.ArgumentParser(prog="thaikit", description="Thai Doc Studio v3.1 CLI")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     # doctor
@@ -56,8 +57,14 @@ def main(argv: list[str] | None = None) -> int:
     p_gate.add_argument("--profile", default="org-worksheet", help=f"Profile name or YAML path ({', '.join(list_profiles())})")
     p_gate.add_argument("--strictness", choices=["lenient", "standard", "strict"], default=None)
     p_gate.add_argument("--pdf", default=None, help="Existing exported PDF from Word to verify against DOCX")
+    p_gate.add_argument("--pdf-out", default=None, help="Save rendered PDF to this path")
     p_gate.add_argument("--png-dir", default=None, help="Directory to render page PNGs and contact_sheet.png")
+    p_gate.add_argument("--pages", default=None, help="Selective page ranges to render as PNGs (e.g. '1-6,12,20-25')")
+    p_gate.add_argument("--g4-sample", choices=["all", "smart"], default="all", help="Smart G4 sampling renders only high-risk pages (saves 60-75% tokens/time)")
+    p_gate.add_argument("--no-cache", action="store_true", help="Bypass SHA-256 PDF render cache")
+    p_gate.add_argument("--update-toc", action="store_true", help="Update TOC/fields via Word COM and save DOCX before exporting PDF")
     p_gate.add_argument("--no-render", action="store_true", help="Skip DOCX->PDF rendering (Gate G3 becomes PARTIAL)")
+    p_gate.add_argument("--format", dest="out_format", choices=["full", "compact", "json"], default="full", help="Output verbosity (compact saves ~70% tokens)")
     p_gate.add_argument("--waiver", action="append", help="Waive WARN as 'RULE_ID=reason' or path to JSON file")
     p_gate.add_argument("--visual-notes", default=None, help="Summary from layout-inspector visual check to mark G4 PASS")
     p_gate.add_argument("--cert-out", default=None, help="Save text certificate to path")
@@ -68,8 +75,38 @@ def main(argv: list[str] | None = None) -> int:
     p_fix.add_argument("file")
     p_fix.add_argument("--profile", default="org-worksheet")
     p_fix.add_argument("--apply", action="store_true", help="Apply fixes (creates .bak.docx backup + log + re-runs gate)")
-    p_fix.add_argument("--only", default=None, help="Comma-separated rule IDs to fix (e.g., FNT-03,PAR-07)")
+    p_fix.add_argument("--only", default=None, help="Comma-separated rule IDs to fix (e.g., FNT-03,PAR-07,CLR-01,DUP-01,TBL-02)")
+    p_fix.add_argument("--bw", action="store_true", help="Force pure Black & White (#000000 text/styles/TOC + #F2F2F2 shadings)")
+    p_fix.add_argument("--merge-split-tables", action="store_true", help="Merge split tables separated by identical repeated headings (DUP-01)")
+    p_fix.add_argument("--fit-tables", action="store_true", help="Proportionally scale oversized tables to fit printable width (TBL-02)")
+    p_fix.add_argument("--prevent-orphans", action="store_true", help="Add keepNext to table Row 0 & caption/step headings (LAY-01)")
+    p_fix.add_argument("--wire-lot-lof", action="store_true", help="Wire TableCaption/FigureCaption styles to LOT & LOF fields (TOC-01)")
+    p_fix.add_argument("--repair-toc", action="store_true", help="Restore missing _Toc bookmarks referenced by TOC entries (TOC-01)")
+    p_fix.add_argument("--unify-table-style", action="store_true", help="Harmonize borders & cell margins across bordered data tables (TBL-09)")
+    p_fix.add_argument("--format", dest="out_format", choices=["full", "compact", "json"], default="full")
     p_fix.add_argument("--no-render", action="store_true", help="Skip render during post-fix gate re-run")
+
+    # ship (one-shot v3.1 pipeline: fix -> update-toc -> gate -> export-pdf)
+    p_ship = sub.add_parser("ship", help="One-shot v3.1 pipeline: safe fix -> TOC/LOT/LOF update -> 6-gate audit -> PDF export")
+    p_ship.add_argument("file")
+    p_ship.add_argument("--profile", default="report-th", help=f"Profile name or YAML path ({', '.join(list_profiles())})")
+    p_ship.add_argument("--bw", action="store_true", help="Apply pure Black & White academic print mode")
+    p_ship.add_argument("--merge-split-tables", action="store_true", help="Merge split tables with duplicate headings")
+    p_ship.add_argument("--fit-tables", action="store_true", help="Auto-fit oversized tables inside margins")
+    p_ship.add_argument("--prevent-orphans", action="store_true", help="Prevent orphaned table headers & step headings")
+    p_ship.add_argument("--wire-lot-lof", action="store_true", help="Wire LOT/LOF TableCaption/FigureCaption styles")
+    p_ship.add_argument("--repair-toc", action="store_true", help="Restore missing _Toc bookmarks")
+    p_ship.add_argument("--unify-table-style", action="store_true", help="Harmonize table borders & cell margins (TBL-09)")
+    p_ship.add_argument("--update-toc", action="store_true", help="Refresh TOC/fields via Word COM before exporting PDF")
+    p_ship.add_argument("--pdf-out", default=None, help="Export final PDF to this path")
+    p_ship.add_argument("--png-dir", default=None, help="Directory for rendered PNG previews")
+    p_ship.add_argument("--g4-sample", choices=["all", "smart"], default="smart", help="Default 'smart' renders high-risk pages only")
+    p_ship.add_argument("--no-render", action="store_true", help="Skip Word COM/LibreOffice render")
+    p_ship.add_argument("--format", dest="out_format", choices=["full", "compact", "json"], default="compact")
+
+    # diagram-check (SVG text-on-line collision checker)
+    p_diag = sub.add_parser("diagram-check", help="Check an SVG diagram for text-on-line/arrow collisions before rendering")
+    p_diag.add_argument("svg_file")
 
     # format (document formatter / typesetter)
     p_fmt = sub.add_parser("format", help="Format/typeset an existing .docx into a clean Thai book/worksheet per profile")
@@ -126,14 +163,24 @@ def main(argv: list[str] | None = None) -> int:
             strictness=args.strictness,
             external_pdf=args.pdf,
             png_dir=args.png_dir,
+            pdf_out=args.pdf_out,
             no_render=args.no_render,
+            pages=args.pages,
+            smart_sample=(args.g4_sample == "smart"),
+            use_cache=not args.no_cache,
+            update_toc=args.update_toc,
             waivers=_parse_waivers(args.waiver),
             visual_notes=args.visual_notes,
         )
-        txt = format_certificate(cert)
+        if args.out_format == "json":
+            txt = json.dumps(cert.to_dict(), ensure_ascii=False, indent=2)
+        elif args.out_format == "compact":
+            txt = format_certificate_compact(cert)
+        else:
+            txt = format_certificate(cert)
         print(txt)
         if args.cert_out:
-            Path(args.cert_out).write_text(txt, encoding="utf-8")
+            Path(args.cert_out).write_text(format_certificate(cert), encoding="utf-8")
         if args.json_out:
             Path(args.json_out).write_text(json.dumps(cert.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
         return 0 if cert.final_status in {"READY", "CONDITIONAL"} else 1
@@ -141,14 +188,70 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "fix":
         prof = load_profile(args.profile)
         only = {x.strip() for x in args.only.split(",") if x.strip()} if args.only else None
-        rep = run_safe_fix(args.file, prof, apply=args.apply, only_rules=only)
+        rep = run_safe_fix(
+            args.file,
+            prof,
+            apply=args.apply,
+            only_rules=only,
+            bw=args.bw,
+            merge_split_tables=args.merge_split_tables,
+            fit_tables=args.fit_tables,
+            prevent_orphans=args.prevent_orphans,
+            wire_lot_lof=args.wire_lot_lof,
+            repair_toc=args.repair_toc,
+            unify_table_style=args.unify_table_style,
+        )
         print(format_fix_report(rep))
         if args.apply:
+            target_file = rep.saved_path or args.file
             print("\nRe-running full gate after apply...")
-            cert = run_gate(args.file, profile_name=args.profile, no_render=args.no_render)
-            print(format_certificate(cert))
+            cert = run_gate(target_file, profile_name=args.profile, no_render=args.no_render)
+            print(format_certificate_compact(cert) if args.out_format == "compact" else format_certificate(cert))
             return 0 if cert.final_status in {"READY", "CONDITIONAL"} else 1
         return 0
+
+    if args.cmd == "ship":
+        prof = load_profile(args.profile)
+        rep = run_safe_fix(
+            args.file,
+            prof,
+            apply=True,
+            bw=args.bw,
+            merge_split_tables=args.merge_split_tables,
+            fit_tables=args.fit_tables,
+            prevent_orphans=args.prevent_orphans,
+            wire_lot_lof=args.wire_lot_lof,
+            repair_toc=args.repair_toc,
+            unify_table_style=args.unify_table_style,
+        )
+        target_file = rep.saved_path or args.file
+        print(f"[SHIP] fix applied: {len(rep.actions)} action(s) | target: {target_file}" + (f" | backup: {rep.backup_path}" if rep.backup_path else ""))
+        cert = run_gate(
+            target_file,
+            profile_name=args.profile,
+            png_dir=args.png_dir,
+            pdf_out=args.pdf_out,
+            no_render=args.no_render,
+            smart_sample=(args.g4_sample == "smart"),
+            update_toc=args.update_toc,
+        )
+        if args.out_format == "json":
+            print(json.dumps(cert.to_dict(), ensure_ascii=False, indent=2))
+        elif args.out_format == "compact":
+            print(format_certificate_compact(cert))
+        else:
+            print(format_certificate(cert))
+        return 0 if cert.final_status in {"READY", "CONDITIONAL"} else 1
+
+    if args.cmd == "diagram-check":
+        cols = check_svg_overlaps(args.svg_file)
+        if not cols:
+            print(f"[PASS] 0 text-on-line collisions in {args.svg_file}")
+            return 0
+        print(f"[FAIL] {len(cols)} text-on-line collision(s) in {args.svg_file}:")
+        for c in cols:
+            print(f"  - '{c.text}' bbox={c.text_bbox} collides with segment={c.segment}")
+        return 1
 
     if args.cmd == "format":
         prof = load_profile(args.profile)

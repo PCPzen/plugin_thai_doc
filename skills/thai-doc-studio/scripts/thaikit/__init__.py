@@ -1,3 +1,3 @@
-"""Thai Doc Studio v2.2 — Fail-closed Thai DOCX/PDF authoring, formatting, merging, audit, fix & gate engine."""
+"""Thai Doc Studio v3.1 — Fail-closed Thai DOCX/PDF studio: B&W print, duplicates, XREF consistency, orphan/TOC auto-repair, SVG collision check & one-shot ship."""
 
-__version__ = "2.2.0"
+__version__ = "3.1.0"

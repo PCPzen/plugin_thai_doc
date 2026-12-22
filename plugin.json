@@ -1,8 +1,8 @@
 {
   "name": "thai-doc-studio",
-  "displayName": "Thai Doc Studio v2",
-  "version": "2.2.0",
-  "description": "Production Thai Word/PDF document authoring, book formatting (typesetting), multi-file book merging, multi-source ingestion, real Word COM/LibreOffice render verification, safe auto-fixing, and fail-closed Export Gate.",
+  "displayName": "Thai Doc Studio v3.1",
+  "version": "3.1.0",
+  "description": "Production Thai Word/PDF document studio v3.1: pure B&W print, duplicate/XREF/academic audits, orphan-header & TOC/LOT/LOF auto-repair, SVG diagram overlap check, cached/parallel Word COM rendering, smart G4 sampling, lock-safe saving, and one-shot thaikit ship.",
   "author": {
     "name": "Thai Doc Studio"
   },

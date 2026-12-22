@@ -427,6 +427,164 @@ class TestThaiKitV2(unittest.TestCase):
         self.assertIn("ภาคผนวก ก ตารางแนวนอน", all_txt)
         self.assertEqual(model.sections[-1].orientation, "landscape")
 
+    # --- v3.0 Regression & Feature Tests ---
+
+    def test_v3_duplicate_detection_and_merge_split_tables(self):
+        p = self.root / "dup_test.docx"
+        doc = Document()
+        doc.add_paragraph("ขั้นที่ 2 : ระบุหน่วยงานและบุคลากรที่เกี่ยวข้องกับระบบ")
+        t1 = doc.add_table(rows=2, cols=2)
+        t1.cell(0, 0).text = "ลำดับ"
+        t1.cell(0, 1).text = "หน่วยงาน"
+        t1.cell(1, 0).text = "1"
+        t1.cell(1, 1).text = "เกษตรกรสมาชิก"
+        doc.add_paragraph("ขั้นที่ 2 : ระบุหน่วยงานและบุคลากรที่เกี่ยวข้องกับระบบ")
+        t2 = doc.add_table(rows=1, cols=2)
+        t2.cell(0, 0).text = "2"
+        t2.cell(0, 1).text = "ฝ่ายบัญชีกลุ่ม"
+        doc.add_paragraph("ภาพที่ 2.1 แผนผังโครงสร้างองค์กร")
+        doc.add_paragraph("ภาพที่ 2.1 แผนผังโครงสร้างองค์กรซ้ำ")
+        doc.save(str(p))
+
+        model = ingest_docx(p)
+        rids = {f.rule_id for f in run_all_xml_rules(model, self.prof)}
+        self.assertIn("DUP-01", rids)
+        self.assertIn("DUP-02", rids)
+
+        rep = run_safe_fix(p, self.prof, apply=True, merge_split_tables=True)
+        self.assertTrue(any(a.rule_id == "DUP-01" for a in rep.actions))
+        model2 = ingest_docx(p)
+        self.assertEqual(len(model2.tables), 1)
+        self.assertEqual(len(model2.tables[0].rows), 3)
+
+    def test_v3_bw_detection_and_auto_fix(self):
+        p = self.root / "color_test.docx"
+        doc = Document()
+        para = doc.add_paragraph()
+        r = para.add_run("หัวข้อสีน้ำเงินทดสอบ")
+        r._r.get_or_add_rPr().append(parse_xml(f'<w:color {nsdecls("w")} w:val="1B5E20"/>'))
+        tbl = doc.add_table(rows=1, cols=1)
+        tbl.cell(0, 0).text = "หัวตารางสีเขียว"
+        tbl.cell(0, 0)._tc.get_or_add_tcPr().append(parse_xml(f'<w:shd {nsdecls("w")} w:val="clear" w:fill="E8F5EC"/>'))
+        doc.save(str(p))
+
+        prof_bw = dict(self.prof)
+        prof_bw["typography"] = dict(self.prof.get("typography", {}), require_bw=True)
+        f1 = [f for f in run_all_xml_rules(ingest_docx(p), prof_bw) if f.rule_id == "CLR-01"]
+        self.assertTrue(f1 and f1[0].severity == "WARN")
+
+        run_safe_fix(p, prof_bw, apply=True, bw=True)
+        f2 = [f for f in run_all_xml_rules(ingest_docx(p), prof_bw) if f.rule_id == "CLR-01"]
+        self.assertEqual(f2, [])
+
+    def test_v3_academic_rules_aca01_aca02_aca03(self):
+        p = self.root / "aca_test.docx"
+        doc = Document()
+        doc.add_paragraph("1.3.1 ขอบเขตการทำงานของระบบ (In-Scope)")
+        doc.add_paragraph("1. เกษตรกรสมาชิก: บันทึกข้อมูลแปลงเพาะปลูก")
+        doc.add_paragraph("1.3.2 ขอบเขตนอกเหนือระบบ (Out of Scope)")
+        doc.add_paragraph("เก็บข้อมูลจากกลุ่มตัวอย่างรวม 31 ราย แบ่งเป็น เกษตรกร 10 ราย เจ้าหน้าที่ 5 ราย ผู้ซื้อ 10 ราย")
+        tbl = doc.add_table(rows=2, cols=3)
+        tbl.cell(0, 0).text = "รหัส"
+        tbl.cell(0, 1).text = "ความต้องการเชิงหน้าที่ (Functional Requirements)"
+        tbl.cell(0, 2).text = "ระยะพัฒนา"
+        tbl.cell(1, 0).text = "FR-009"
+        tbl.cell(1, 1).text = "เชื่อมเครื่องชั่งดิจิทัล (Won't นอกขอบเขต)"
+        tbl.cell(1, 2).text = "Won't"
+        doc.save(str(p))
+
+        rids = {f.rule_id for f in run_all_xml_rules(ingest_docx(p), self.prof)}
+        self.assertIn("ACA-01", rids)
+        self.assertIn("ACA-02", rids)
+        self.assertIn("ACA-03", rids)
+
+    def test_v3_compact_certificate_and_page_spec(self):
+        from thaikit.gate import format_certificate, format_certificate_compact
+        from thaikit.render import parse_page_spec
+
+        self.assertEqual(parse_page_spec("1-3,7,10-11", 12), [1, 2, 3, 7, 10, 11])
+        p = _make_clean_worksheet(self.root / "compact_ok.docx")
+        cert = run_gate(p, profile_name="org-worksheet", no_render=True)
+        full_txt = format_certificate(cert)
+        comp_txt = format_certificate_compact(cert)
+        self.assertIn("THAIKIT v3.1.0", comp_txt)
+        self.assertLess(len(comp_txt), len(full_txt))
+
+    # --- v3.1 Regression & Feature Tests ---
+
+    def test_v31_xref_consistency_rules(self):
+        p = self.root / "xref_test.docx"
+        doc = Document()
+        doc.add_paragraph("ขั้นตอนการทำงานเดิม ดังแสดงในภาพที่ 2.1")
+        doc.add_paragraph("ภาพที่ 2.2 แผนภาพกระบวนการทำงานเดิม")
+        doc.add_paragraph("บทที่ 3 ศึกษาเอกสารอ้างอิงจริง 2 รายการ")
+        doc.add_paragraph("บทที่ 6 สรุปผลการศึกษาเอกสารเดิม 5 ฉบับ และอ้างอิง FR-009")
+        tbl = doc.add_table(rows=2, cols=3)
+        tbl.cell(0, 0).text = "รหัส"
+        tbl.cell(0, 1).text = "ความต้องการเชิงหน้าที่ (Functional Requirements)"
+        tbl.cell(0, 2).text = "ระยะพัฒนา"
+        tbl.cell(1, 0).text = "FR-001"
+        tbl.cell(1, 1).text = "A. บันทึกต้นทุน B. AC: 30s C. ตรวจยอด"
+        tbl.cell(1, 2).text = "Must"
+        doc.save(str(p))
+
+        rids = {f.rule_id for f in run_all_xml_rules(ingest_docx(p), self.prof)}
+        self.assertIn("XREF-01", rids)
+        self.assertIn("XREF-02", rids)
+        self.assertIn("XREF-03", rids)
+
+    def test_v31_prevent_orphans_wire_lot_lof_and_unify_table(self):
+        p = self.root / "v31_fix.docx"
+        doc = Document()
+        doc.add_paragraph("บทที่ 1 บทนำ")
+        doc.add_paragraph("ตารางที่ 1.1 ข้อมูลทดสอบ")
+        t = doc.add_table(rows=2, cols=2)
+        t.cell(0, 0).text = "รหัส"
+        t.cell(0, 1).text = "ชื่อ"
+        t.cell(1, 0).text = "1"
+        t.cell(1, 1).text = "ข้าวหอมมะลิ"
+        doc.add_paragraph("ภาพที่ 1.1 แผนภาพทดสอบ")
+        doc.add_paragraph("ขั้นที่ 1 : ศึกษาข้อมูลทั่วไป")
+        doc.save(str(p))
+
+        rep = run_safe_fix(
+            p,
+            self.prof,
+            apply=True,
+            prevent_orphans=True,
+            wire_lot_lof=True,
+            unify_table_style=True,
+        )
+        rids = {a.rule_id for a in rep.actions}
+        self.assertIn("LAY-01", rids)
+        self.assertIn("TOC-01", rids)
+        self.assertIn("TBL-09", rids)
+
+        d2 = Document(str(p))
+        # Row 0 header paragraph must now have keepNext
+        row0_p = d2.tables[0].rows[0].cells[0].paragraphs[0]._p
+        self.assertIsNotNone(row0_p.find(qn("w:pPr")).find(qn("w:keepNext")))
+        # TableCaption style must be applied to ตารางที่ 1.1
+        self.assertEqual(d2.paragraphs[1].style.name, "TableCaption")
+
+    def test_v31_svg_diagram_overlap_checker(self):
+        from thaikit.diagram import check_svg_overlaps
+
+        bad_svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400">'
+            '<path d="M300 50 L300 350" stroke="#000"/>'
+            '<text x="200" y="200" font-size="16">ข้อความยาวพาดผ่านเส้นแนวตั้งเต็มๆ</text>'
+            "</svg>"
+        )
+        good_svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400">'
+            '<path d="M300 50 L300 350" stroke="#000"/>'
+            '<text x="320" y="200" font-size="16">ข้อความอยู่ด้านขวาไม่ทับเส้น</text>'
+            "</svg>"
+        )
+        self.assertGreaterEqual(len(check_svg_overlaps(bad_svg)), 1)
+        self.assertEqual(len(check_svg_overlaps(good_svg)), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
