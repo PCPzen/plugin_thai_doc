@@ -685,8 +685,16 @@ def run_safe_fix(
             if tbl_pr is None:
                 continue
             b_el = tbl_pr.find(qn("w:tblBorders"))
-            if b_el is not None and not any(ch.get(qn("w:val"), "none") not in {"none", "nil"} for ch in b_el):
-                continue  # skip borderless layout tables
+            if b_el is None:
+                st_el = tbl_pr.find(qn("w:tblStyle"))
+                st_val = (st_el.get(qn("w:val")) or "") if st_el is not None else ""
+                rows_chk = tbl_el.findall(qn("w:tr"))
+                r0_cells = [_p_plain_text(tc) for tc in (rows_chk[0].findall(qn("w:tc")) if rows_chk else [])]
+                is_toc_tbl = len(r0_cells) == 2 and r0_cells[1] in {"หน้า", "Page"}
+                if is_toc_tbl and "Grid" not in st_val:
+                    continue  # skip borderless TOC tables (เรื่อง | หน้า)
+            elif not any(ch.get(qn("w:val"), "none") not in {"none", "nil"} for ch in b_el):
+                continue  # skip explicitly borderless layout tables
             unified += 1
             if apply:
                 if b_el is not None:

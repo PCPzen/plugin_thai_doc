@@ -507,7 +507,7 @@ class TestThaiKitV2(unittest.TestCase):
         cert = run_gate(p, profile_name="org-worksheet", no_render=True)
         full_txt = format_certificate(cert)
         comp_txt = format_certificate_compact(cert)
-        self.assertIn("THAIKIT v4.0.0", comp_txt)
+        self.assertIn("THAIKIT v4.0.1", comp_txt)
         self.assertLess(len(comp_txt), len(full_txt))
 
     # --- v3.1 Regression & Feature Tests ---
@@ -728,6 +728,29 @@ class TestThaiKitV2(unittest.TestCase):
         self.assertIn("lxml", rep.packages)
         self.assertIn(rep.svg_renderer, {"playwright", "cairosvg", "resvg", "svg-only"})
         self.assertTrue(rep.temp_writable)
+
+    def test_v401_tbl09_skips_borderless_toc_table(self):
+        p = self.root / "toc_tbl.docx"
+        doc = Document()
+        # Borderless TOC-style table (no tblBorders and no TableGrid style)
+        t_toc = doc.add_table(rows=2, cols=2)
+        t_toc.cell(0, 0).text = "เรื่อง"
+        t_toc.cell(0, 1).text = "หน้า"
+        t_toc.cell(1, 0).text = "บทที่ 1"
+        t_toc.cell(1, 1).text = "1"
+        # Bordered data table
+        t_data = doc.add_table(rows=2, cols=2)
+        t_data.style = "Table Grid"
+        t_data.cell(0, 0).text = "รหัส"
+        t_data.cell(0, 1).text = "รายการ"
+        doc.save(str(p))
+
+        run_safe_fix(p, self.prof, apply=True, unify_table_style=True)
+        d2 = Document(str(p))
+        # TOC table must stay borderless (no tblBorders added)
+        self.assertIsNone(d2.tables[0]._tbl.tblPr.find(qn("w:tblBorders")))
+        # Data table must have unified borders applied
+        self.assertIsNotNone(d2.tables[1]._tbl.tblPr.find(qn("w:tblBorders")))
 
 
 if __name__ == "__main__":

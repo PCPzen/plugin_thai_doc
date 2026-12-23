@@ -1,7 +1,7 @@
 {
   "name": "thai-doc-studio",
   "displayName": "Thai Doc Studio v4.0",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "description": "Production Thai Word/PDF document studio v4.0: pure B&W print, Word en-us Thai wrap fixer, zero-data-loss section compactor, built-in Gane-Sarson B&W diagram studio, SAD-LOGIC & forbidden-terms linter, OOXML health guard, duplicate/XREF/academic audits, and one-shot thaikit ship.",
   "author": {
     "name": "Thai Doc Studio"
