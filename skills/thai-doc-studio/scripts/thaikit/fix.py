@@ -14,6 +14,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
 from .normalize import normalize_thai
+from .xml_guard import validate_docx_xml
 
 ALLOW_LIST = {
     "FNT-03",  # sync bCs/iCs with b/i on Thai runs
@@ -23,6 +24,7 @@ ALLOW_LIST = {
     "PAR-01",  # remove empty spacer paragraphs
     "PAR-05",  # add keepNext to headings
     "PAR-07",  # normalize decomposed Sara Am, ZWSP/BOM, double space, space before ๆ/ฯ
+    "PAR-13",  # natural Thai clause spacing & NBSP after list numbers for Word en-us (opt-in --thai-wrap)
     "TBL-02",  # proportionally scale oversized tables to fit printable width (opt-in --fit-tables)
     "TBL-03",  # add tblHeader to data table first row
     "TBL-04",  # add cantSplit to table rows
@@ -31,10 +33,11 @@ ALLOW_LIST = {
     "CLR-01",  # convert colored text, styles/TOC, table shadings & borders to pure B&W (opt-in --bw)
     "DUP-01",  # merge split tables separated by identical headings & remove adjacent dup headings (opt-in --merge-split-tables)
     "LAY-01",  # add keepNext to table Row 0 & caption/step headings to prevent orphaned headers/headings (opt-in --prevent-orphans)
+    "LAY-02",  # format appendix divider pages (centered TH Sarabun New 20pt bold black, opt-in --appendix-dividers)
     "TOC-01",  # wire LOT/LOF TableCaption/FigureCaption & restore missing _Toc bookmarks (opt-in --wire-lot-lof / --repair-toc)
 }
 
-DEFAULT_FIX_RULES = ALLOW_LIST - {"CLR-01", "DUP-01", "TBL-02", "TBL-09", "LAY-01", "TOC-01"}
+DEFAULT_FIX_RULES = ALLOW_LIST - {"CLR-01", "DUP-01", "TBL-02", "TBL-09", "LAY-01", "LAY-02", "TOC-01", "PAR-13"}
 
 THAI_RE = re.compile(r"[\u0E00-\u0E7F]")
 
@@ -131,6 +134,8 @@ def run_safe_fix(
     wire_lot_lof: bool = False,
     repair_toc: bool = False,
     unify_table_style: bool = False,
+    thai_wrap: bool = False,
+    appendix_dividers: bool = False,
 ) -> FixReport:
     """Plan or apply allow-listed safe XML/text fixes without ever modifying prose meaning or numbers."""
     src = Path(docx_path)
@@ -150,6 +155,10 @@ def run_safe_fix(
         enabled.add("TOC-01")
     if unify_table_style:
         enabled.add("TBL-09")
+    if thai_wrap:
+        enabled.add("PAR-13")
+    if appendix_dividers:
+        enabled.add("LAY-02")
     report = FixReport(target_path=str(src), dry_run=not apply)
     doc = Document(str(src))
 
@@ -704,6 +713,91 @@ def run_safe_fix(
         if unified:
             report.actions.append(FixAction("TBL-09", "tables", f"ปรับมาตรฐานเส้นขอบและระยะขอบเซลล์ให้สอดคล้องกันทั้งเล่ม ({unified} ตาราง)"))
 
+    # 10. PAR-13 (--thai-wrap): Safe natural Thai clause spacing & NBSP after list numbers for Word en-us
+    if "PAR-13" in enabled:
+        CLAUSE_BREAK_RE = re.compile(
+            r"(?<=[\u0E00-\u0E7F])(?=(?:และ|หรือ|เพื่อ|โดย|สำหรับ|รวมถึง|พร้อมทั้ง|ซึ่ง|ผ่าน|จากระบบ|ในระบบ|ของระบบ))"
+        )
+        LIST_NUM_RE = re.compile(r"^(\s*\d+(?:\.\d+)*\.)\s+(?=\S)")
+        LONG_THAI_RE = re.compile(r"[\u0E00-\u0E7F]{45,}")
+        wrap_cnt = 0
+        for p_el in doc.element.body.iter(qn("w:p")):
+            if p_el.find(f".//{qn('w:instrText')}") is not None:
+                continue
+            t_els = list(p_el.iter(qn("w:t")))
+            for idx_t, t_el in enumerate(t_els):
+                orig = t_el.text or ""
+                if not orig:
+                    continue
+                new_txt = orig
+                if idx_t == 0:
+                    new_txt = LIST_NUM_RE.sub("\\1\u00A0", new_txt)
+                if LONG_THAI_RE.search(new_txt):
+                    def _space_chunk(m: re.Match) -> str:
+                        chunk = m.group(0)
+                        parts = CLAUSE_BREAK_RE.split(chunk)
+                        if len(parts) <= 1:
+                            return chunk
+                        out_parts: list[str] = [parts[0]]
+                        acc = len(parts[0])
+                        for seg in parts[1:]:
+                            if acc >= 18:
+                                out_parts.append(" " + seg)
+                                acc = len(seg)
+                            else:
+                                out_parts.append(seg)
+                                acc += len(seg)
+                        return "".join(out_parts)
+                    new_txt = LONG_THAI_RE.sub(_space_chunk, new_txt)
+                if new_txt != orig:
+                    wrap_cnt += 1
+                    if apply:
+                        t_el.text = new_txt
+                        t_el.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+        if wrap_cnt:
+            report.actions.append(FixAction("PAR-13", "document", f"ปรับเว้นวรรคภาษาไทยและผูกเลขข้อ NBSP สำหรับ Word en-us ({wrap_cnt} จุด)"))
+
+    # 11. LAY-02 (--appendix-dividers): Format standalone appendix divider titles cleanly (20pt bold centered black)
+    if "LAY-02" in enabled:
+        APPX_DIV_RE = re.compile(r"^ภาคผนวก(?:\s+[ก-ฮ])?$")
+        div_cnt = 0
+        for p_el in doc.element.body.findall(qn("w:p")):
+            txt = _p_plain_text(p_el)
+            if not APPX_DIV_RE.match(txt):
+                continue
+            div_cnt += 1
+            if apply:
+                ppr = p_el.find(qn("w:pPr"))
+                if ppr is None:
+                    ppr = OxmlElement("w:pPr")
+                    p_el.insert(0, ppr)
+                jc = ppr.find(qn("w:jc"))
+                if jc is None:
+                    jc = OxmlElement("w:jc")
+                    ppr.append(jc)
+                jc.set(qn("w:val"), "center")
+                for r_el in p_el.findall(qn("w:r")):
+                    rpr = r_el.find(qn("w:rPr"))
+                    if rpr is None:
+                        rpr = OxmlElement("w:rPr")
+                        r_el.insert(0, rpr)
+                    for tag in ("w:b", "w:bCs"):
+                        if rpr.find(qn(tag)) is None:
+                            rpr.append(OxmlElement(tag))
+                    for tag in ("w:sz", "w:szCs"):
+                        el = rpr.find(qn(tag))
+                        if el is None:
+                            el = OxmlElement(tag)
+                            rpr.append(el)
+                        el.set(qn("w:val"), "40")
+                    col = rpr.find(qn("w:color"))
+                    if col is None:
+                        col = OxmlElement("w:color")
+                        rpr.append(col)
+                    col.set(qn("w:val"), "000000")
+        if div_cnt:
+            report.actions.append(FixAction("LAY-02", "appendices", f"จัดมาตรฐานหน้าคั่นภาคผนวก TH Sarabun 20pt หนา ดำ กึ่งกลาง ({div_cnt} หน้า)"))
+
     if apply and report.actions:
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         bak = src.with_name(f"{src.stem}.{ts}.bak{src.suffix}")
@@ -715,6 +809,11 @@ def run_safe_fix(
         except PermissionError:
             dest = _resolve_unlocked_out_path(src)
             doc.save(str(dest))
+        # Post-Save OOXML Health Guard (v4.0): verify saved DOCX is never corrupted
+        health = validate_docx_xml(dest)
+        if not health.is_valid:
+            shutil.copy2(bak, dest)
+            raise RuntimeError(f"XML Guard aborted save (backup restored): {'; '.join(health.errors)}")
         report.saved_path = str(dest)
         log_path = dest.with_name(f"{dest.stem}.{ts}.fixlog.json")
         log_path.write_text(json.dumps(report.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")

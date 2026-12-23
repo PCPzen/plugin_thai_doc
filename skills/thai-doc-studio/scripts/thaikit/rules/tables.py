@@ -19,6 +19,7 @@ register_rule("TBL-05", "TBL", "ข้อความล้นกรอบตา
 register_rule("TBL-07", "TBL", "ความถูกต้องของตัวเลขแถวรวม/ร้อยละ", "ERROR", False, "คำนวณผลรวมตัวเลขและร้อยละในแถวรวมเทียบกับตัวเลขในตารางจริง")
 register_rule("TBL-08", "TBL", "ความสม่ำเสมอของช่องว่าง/ขีดในตาราง", "INFO", False, "ตรวจการใช้ '-', 'N/A', และช่องว่างปะปนกันในคอลัมน์เดียวกัน")
 register_rule("TBL-09", "TBL", "ความสม่ำเสมอของสไตล์ตารางทั้งเล่ม", "WARN", False, "ตรวจลายนิ้วมือสไตล์ (เส้นขอบ/ระยะขอบเซลล์) ของตารางข้อมูลให้สม่ำเสมอ")
+register_rule("TBL-10", "TBL", "หัวตารางต้องผูกกับแถวข้อมูลแรก (keepNext)", "INFO", True, "แถวหัวตาราง (Row 0) ควรตั้ง keepNext เพื่อไม่ให้หัวตารางค้างโดดเดี่ยวท้ายหน้าแยกจากแถวข้อมูล (แก้ได้ด้วย --prevent-orphans)")
 register_rule("TBL-12", "TBL", "ตารางจัดเลย์เอาต์ (ไม่มีเส้น) แยกจากตารางข้อมูล", "INFO", False, "ตรวจพบตารางไร้เส้นขอบและไม่บังคับหัวตารางหรือคำอธิบายตาราง")
 
 
@@ -120,6 +121,21 @@ def check(model: DocumentModel, profile: dict[str, Any]) -> list[Finding]:
             findings.append(
                 Finding("TBL-03", "WARN", f"{tbl.location}: แถวหัวตารางไม่ได้ตั้ง w:tblHeader (หัวตารางจะไม่ซ้ำเมื่อขึ้นหน้าใหม่)", tbl.location, "TBL-03:no_tblHeader", True)
             )
+
+        # TBL-10: Header row keepNext (prevent orphaned header row at page bottom)
+        if len(tbl.rows) >= 2 and tbl.depth == 0:
+            row0_has_kn = any(p.keep_next for c in tbl.rows[0].cells for p in c.paragraphs)
+            if not row0_has_kn:
+                findings.append(
+                    Finding(
+                        "TBL-10",
+                        "INFO",
+                        f"{tbl.location}: แถวหัวตาราง (Row 0) ไม่ได้ตั้ง keepNext เสี่ยงหัวตารางค้างท้ายหน้าแยกจากแถวข้อมูล (แก้ได้ด้วย --prevent-orphans)",
+                        tbl.location,
+                        "TBL-10:header_no_keepnext",
+                        True,
+                    )
+                )
 
         # TBL-04: Row cantSplit
         if req_cantsplit:

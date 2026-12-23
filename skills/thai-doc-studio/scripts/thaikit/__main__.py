@@ -6,7 +6,8 @@ import json
 import sys
 from pathlib import Path
 
-from .diagram import check_svg_overlaps
+from .compact import compact_docx_sections, format_compact_report
+from .diagram import check_svg_overlaps, render_diagram_from_spec
 from .doctor import format_doctor_report, run_doctor
 from .fix import format_fix_report, run_safe_fix
 from .format_book import format_book_docx, format_book_report
@@ -15,6 +16,7 @@ from .ingest import format_intake_report, ingest
 from .merge import MergeItem, format_merge_report, load_merge_manifest, merge_docx_files
 from .profiles import learn_profile_from_docx, list_profiles, load_profile, save_profile_yaml
 from .rules.registry import generate_rules_catalog_md
+from .xml_guard import format_xml_health_report, validate_docx_xml
 
 
 def _parse_waivers(raw_list: list[str] | None) -> list[Waiver]:
@@ -40,7 +42,7 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             pass
 
-    ap = argparse.ArgumentParser(prog="thaikit", description="Thai Doc Studio v3.1 CLI")
+    ap = argparse.ArgumentParser(prog="thaikit", description="Thai Doc Studio v4.0 CLI")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     # doctor
@@ -66,6 +68,7 @@ def main(argv: list[str] | None = None) -> int:
     p_gate.add_argument("--no-render", action="store_true", help="Skip DOCX->PDF rendering (Gate G3 becomes PARTIAL)")
     p_gate.add_argument("--format", dest="out_format", choices=["full", "compact", "json"], default="full", help="Output verbosity (compact saves ~70% tokens)")
     p_gate.add_argument("--waiver", action="append", help="Waive WARN as 'RULE_ID=reason' or path to JSON file")
+    p_gate.add_argument("--forbidden-terms", default=None, help="Comma-separated retired/forbidden terms to scan across the entire book (SAD-03)")
     p_gate.add_argument("--visual-notes", default=None, help="Summary from layout-inspector visual check to mark G4 PASS")
     p_gate.add_argument("--cert-out", default=None, help="Save text certificate to path")
     p_gate.add_argument("--json-out", default=None, help="Save JSON certificate to path")
@@ -83,6 +86,8 @@ def main(argv: list[str] | None = None) -> int:
     p_fix.add_argument("--wire-lot-lof", action="store_true", help="Wire TableCaption/FigureCaption styles to LOT & LOF fields (TOC-01)")
     p_fix.add_argument("--repair-toc", action="store_true", help="Restore missing _Toc bookmarks referenced by TOC entries (TOC-01)")
     p_fix.add_argument("--unify-table-style", action="store_true", help="Harmonize borders & cell margins across bordered data tables (TBL-09)")
+    p_fix.add_argument("--thai-wrap", action="store_true", help="Add natural Thai clause spacing & NBSP after list numbers for Word en-us (PAR-13)")
+    p_fix.add_argument("--appendix-dividers", action="store_true", help="Format standalone appendix divider pages to 20pt bold centered black (LAY-02)")
     p_fix.add_argument("--format", dest="out_format", choices=["full", "compact", "json"], default="full")
     p_fix.add_argument("--no-render", action="store_true", help="Skip render during post-fix gate re-run")
 
@@ -97,6 +102,9 @@ def main(argv: list[str] | None = None) -> int:
     p_ship.add_argument("--wire-lot-lof", action="store_true", help="Wire LOT/LOF TableCaption/FigureCaption styles")
     p_ship.add_argument("--repair-toc", action="store_true", help="Restore missing _Toc bookmarks")
     p_ship.add_argument("--unify-table-style", action="store_true", help="Harmonize table borders & cell margins (TBL-09)")
+    p_ship.add_argument("--thai-wrap", action="store_true", help="Apply natural Thai clause spacing & NBSP for Word en-us (PAR-13)")
+    p_ship.add_argument("--appendix-dividers", action="store_true", help="Standardize appendix divider pages (LAY-02)")
+    p_ship.add_argument("--forbidden-terms", default=None, help="Comma-separated retired/forbidden terms to check (SAD-03)")
     p_ship.add_argument("--update-toc", action="store_true", help="Refresh TOC/fields via Word COM before exporting PDF")
     p_ship.add_argument("--pdf-out", default=None, help="Export final PDF to this path")
     p_ship.add_argument("--png-dir", default=None, help="Directory for rendered PNG previews")
@@ -107,6 +115,26 @@ def main(argv: list[str] | None = None) -> int:
     # diagram-check (SVG text-on-line collision checker)
     p_diag = sub.add_parser("diagram-check", help="Check an SVG diagram for text-on-line/arrow collisions before rendering")
     p_diag.add_argument("svg_file")
+
+    # diagram (v4.0 built-in B&W SAD diagram generator: dfd-l1 | context | org-chart)
+    p_dgen = sub.add_parser("diagram", help="Generate pure B&W SAD diagram (dfd-l1, context, org-chart) from JSON spec with 0-collision guard")
+    p_dgen.add_argument("spec_json", help="Path to diagram specification JSON file")
+    p_dgen.add_argument("-o", "--out", required=True, help="Output .svg or .png path")
+
+    # compact (v4.0 section-scoped layout compactor with zero-data-loss proof)
+    p_cmp = sub.add_parser("compact", help="Compact layout in targeted sections (e.g. appendices) with 100% zero-data-loss integrity proof")
+    p_cmp.add_argument("file")
+    p_cmp.add_argument("-o", "--out", default=None, help="Output .docx path (default: in-place with .bak.docx)")
+    p_cmp.add_argument("--sections", default=None, help="Comma-separated section heading prefixes (e.g. 'ภาคผนวก จ,ภาคผนวก ฉ')")
+    p_cmp.add_argument("--table-font", type=float, default=12.5, help="Table font size in pt (default: 12.5)")
+    p_cmp.add_argument("--prose-font", type=float, default=14.0, help="Prose font size in pt (default: 14.0)")
+    p_cmp.add_argument("--two-up-images", action="store_true", help="Scale images in targeted sections to fit 2 per page")
+    p_cmp.add_argument("--dry-run", action="store_true", help="Preview compaction counts without saving")
+
+    # xml-check (v4.0 OOXML health guard)
+    p_xml = sub.add_parser("xml-check", help="Validate DOCX ZIP/OOXML structure, namespaces, and bookmark integrity")
+    p_xml.add_argument("file")
+    p_xml.add_argument("--json", action="store_true")
 
     # format (document formatter / typesetter)
     p_fmt = sub.add_parser("format", help="Format/typeset an existing .docx into a clean Thai book/worksheet per profile")
@@ -157,6 +185,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if model.coverage.is_complete else 2
 
     if args.cmd == "gate":
+        f_terms = [x.strip() for x in args.forbidden_terms.split(",") if x.strip()] if args.forbidden_terms else None
         cert = run_gate(
             args.file,
             profile_name=args.profile,
@@ -171,6 +200,7 @@ def main(argv: list[str] | None = None) -> int:
             update_toc=args.update_toc,
             waivers=_parse_waivers(args.waiver),
             visual_notes=args.visual_notes,
+            forbidden_terms=f_terms,
         )
         if args.out_format == "json":
             txt = json.dumps(cert.to_dict(), ensure_ascii=False, indent=2)
@@ -200,6 +230,8 @@ def main(argv: list[str] | None = None) -> int:
             wire_lot_lof=args.wire_lot_lof,
             repair_toc=args.repair_toc,
             unify_table_style=args.unify_table_style,
+            thai_wrap=args.thai_wrap,
+            appendix_dividers=args.appendix_dividers,
         )
         print(format_fix_report(rep))
         if args.apply:
@@ -212,6 +244,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "ship":
         prof = load_profile(args.profile)
+        f_terms = [x.strip() for x in args.forbidden_terms.split(",") if x.strip()] if args.forbidden_terms else None
         rep = run_safe_fix(
             args.file,
             prof,
@@ -223,6 +256,8 @@ def main(argv: list[str] | None = None) -> int:
             wire_lot_lof=args.wire_lot_lof,
             repair_toc=args.repair_toc,
             unify_table_style=args.unify_table_style,
+            thai_wrap=args.thai_wrap,
+            appendix_dividers=args.appendix_dividers,
         )
         target_file = rep.saved_path or args.file
         print(f"[SHIP] fix applied: {len(rep.actions)} action(s) | target: {target_file}" + (f" | backup: {rep.backup_path}" if rep.backup_path else ""))
@@ -234,6 +269,7 @@ def main(argv: list[str] | None = None) -> int:
             no_render=args.no_render,
             smart_sample=(args.g4_sample == "smart"),
             update_toc=args.update_toc,
+            forbidden_terms=f_terms,
         )
         if args.out_format == "json":
             print(json.dumps(cert.to_dict(), ensure_ascii=False, indent=2))
@@ -252,6 +288,35 @@ def main(argv: list[str] | None = None) -> int:
         for c in cols:
             print(f"  - '{c.text}' bbox={c.text_bbox} collides with segment={c.segment}")
         return 1
+
+    if args.cmd == "diagram":
+        dest, cols = render_diagram_from_spec(args.spec_json, args.out)
+        if cols:
+            print(f"[FAIL] Generated {dest} but detected {len(cols)} text-on-line collision(s):")
+            for c in cols:
+                print(f"  - '{c.text}' bbox={c.text_bbox} collides with segment={c.segment}")
+            return 1
+        print(f"[PASS] Generated B&W diagram (0 collisions): {dest}")
+        return 0
+
+    if args.cmd == "compact":
+        secs = [s.strip() for s in args.sections.split(",") if s.strip()] if args.sections else None
+        rep = compact_docx_sections(
+            args.file,
+            output_path=args.out,
+            sections=secs,
+            table_font_pt=args.table_font,
+            prose_font_pt=args.prose_font,
+            two_up_images=args.two_up_images,
+            apply=not args.dry_run,
+        )
+        print(format_compact_report(rep))
+        return 0 if (rep.integrity_passed and rep.xml_valid) else 1
+
+    if args.cmd == "xml-check":
+        rep = validate_docx_xml(args.file)
+        print(json.dumps(rep.to_dict(), ensure_ascii=False, indent=2) if args.json else format_xml_health_report(rep))
+        return 0 if rep.is_valid else 1
 
     if args.cmd == "format":
         prof = load_profile(args.profile)

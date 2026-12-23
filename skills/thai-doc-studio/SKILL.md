@@ -1,25 +1,34 @@
 ---
 name: thai-doc-studio
-description: Production Thai Word (.docx) & PDF document studio (v3.1). Use whenever creating, formatting/typesetting books, merging .docx files, enforcing pure B&W print, auditing duplicates/XREF/academic traceability, preventing orphan headers/broken TOCs, checking SVG diagram overlaps, auto-fixing, or certifying Thai worksheets, SAD/SRR workbooks, reports, or theses. Features hardened cached Word COM/LibreOffice rendering, parallel PyMuPDF, smart G4 visual sampling, lock-safe saving, token-efficient compact output, and one-shot `thaikit ship`.
+description: Production Thai Word (.docx) & PDF document studio (v4.0). Use whenever creating, formatting/typesetting books, merging .docx files, compacting appendices with zero data loss, generating pure B&W SAD diagrams (DFD Level 1/Context/Org), enforcing pure B&W print, fixing Word en-us Thai wrapping, auditing duplicates/XREF/SAD-LOGIC/forbidden terms, validating OOXML health, auto-fixing, or certifying Thai worksheets, SAD/SRR workbooks, reports, or theses.
 ---
 
-# Thai Doc Studio v3.1
+# Thai Doc Studio v4.0
 
 > Core rule: **ห้ามบอกว่า "พร้อมส่ง" จนกว่าจะมี Export Certificate ที่ผ่านครบทุกด่านจริง** (Fail-Closed).
 
 Run CLI with `PYTHONPATH="<skill_dir>/scripts" python -m thaikit <command>`. Load detailed specs from `references/` only when needed (lazy-load to save tokens).
 
-## 1. Quick Commands (Token-Efficient v3.0)
+## 1. Quick Commands (Token-Efficient v4.0)
 
-- **Preflight (once):** `python -m thaikit doctor`
+- **Preflight (once):** `python -m thaikit doctor` (checks Python pkgs, lxml, Word COM/LO, Thai Proofing 1054, SVG renderer, TH Sarabun New)
 - **One-shot pipeline (recommended):**
   ```powershell
-  python -m thaikit ship "report.docx" --profile report-th --bw --merge-split-tables --fit-tables --prevent-orphans --wire-lot-lof --repair-toc --unify-table-style --update-toc --pdf-out "report.pdf" --png-dir "preview" --g4-sample smart --format compact
+  python -m thaikit ship "report.docx" --profile report-th --bw --merge-split-tables --fit-tables --prevent-orphans --wire-lot-lof --repair-toc --unify-table-style --thai-wrap --appendix-dividers --update-toc --pdf-out "report.pdf" --png-dir "preview" --g4-sample smart --format compact
   ```
-- **SVG Diagram Pre-Check (0.1s):** `python -m thaikit diagram-check "diagram.svg"`
-- **Gate audit (fast & compact):**
+- **Zero-Data-Loss Section Compactor (v4.0):**
   ```powershell
-  python -m thaikit gate "report.docx" --profile report-th --png-dir "preview" --g4-sample smart --format compact
+  python -m thaikit compact "report.docx" -o "report_compact.docx" --sections "ภาคผนวก จ,ภาคผนวก ฉ" --two-up-images
+  ```
+- **Built-in B&W SAD Diagram Studio (v4.0 — Gane-Sarson DFD L1 / Context / Org-Chart, 0 collisions):**
+  ```powershell
+  python -m thaikit diagram "dfd_spec.json" -o "dfd_l1.png"
+  python -m thaikit diagram-check "diagram.svg"
+  ```
+- **OOXML Health Guard (v4.0):** `python -m thaikit xml-check "report.docx"`
+- **Gate audit (with `--forbidden-terms` SAD-03):**
+  ```powershell
+  python -m thaikit gate "report.docx" --profile report-th --forbidden-terms "31 ชุด,แบบสอบถาม" --png-dir "preview" --g4-sample smart --format compact
   ```
   Useful flags: `--pdf-out <path>`, `--pages 1-6,15-20`, `--update-toc`, `--no-cache`, `--no-render`, `--format full|compact|json`, `--waiver RULE_ID=reason`, `--visual-notes "..."`.
 - **Safe Auto-Fixer (dry-run by default):**

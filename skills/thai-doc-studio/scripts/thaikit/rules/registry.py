@@ -67,10 +67,10 @@ def effective_severity(rule_id: str, base_sev: str, profile: dict[str, Any]) -> 
 
 
 def run_all_xml_rules(model: DocumentModel, profile: dict[str, Any]) -> list[Finding]:
-    from . import academic, colors, consistency, duplicates, fonts, package, paragraphs, tables
+    from . import academic, colors, consistency, duplicates, fonts, package, paragraphs, sad_logic, tables
 
     findings: list[Finding] = []
-    for mod in (fonts, paragraphs, tables, package, duplicates, colors, academic, consistency):
+    for mod in (fonts, paragraphs, tables, package, duplicates, colors, academic, consistency, sad_logic):
         findings.extend(mod.check(model, profile))
     # Apply profile strictness adjustment
     for f in findings:
@@ -83,10 +83,10 @@ def run_all_xml_rules(model: DocumentModel, profile: dict[str, Any]) -> list[Fin
 def generate_rules_catalog_md() -> str:
     """Auto-generate `references/rules-catalog.md` directly from registered rules."""
     # Ensure all rule modules are imported so RULES is populated
-    from . import academic, colors, consistency, duplicates, fonts, package, paragraphs, tables  # noqa: F401
+    from . import academic, colors, consistency, duplicates, fonts, package, paragraphs, sad_logic, tables  # noqa: F401
 
     lines = [
-        "# Thai Doc Studio v3.1 — Rules Catalog (Auto-Generated)",
+        "# Thai Doc Studio v4.0 — Rules Catalog (Auto-Generated)",
         "",
         "> ไฟล์นี้สร้างอัตโนมัติจากโค้ดใน `scripts/thaikit/rules/` ด้วยคำสั่ง `python -m thaikit catalog` ห้ามแก้ไขด้วยมือเพื่อป้องกันคลาดเคลื่อนจากโค้ด",
         "",

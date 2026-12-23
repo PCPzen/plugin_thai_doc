@@ -22,6 +22,7 @@ register_rule("PAR-07", "PAR", "ข้อบกพร่องอักขระ
 register_rule("PAR-09", "PAR", "ลำดับเลขรายการต่อเนื่อง", "WARN", False, "ตรวจรายการพิมพ์เลขเองที่กระโดดข้ามเลข (เช่น 1, 2, 4)")
 register_rule("PAR-10", "PAR", "ย่อหน้ายาวเกินอ่านง่าย", "INFO", False, "แจ้งเตือนเมื่อย่อหน้าเดียวมีจำนวนอักขระเกินเกณฑ์ในโปรไฟล์")
 register_rule("PAR-12", "PAR", "โครงสร้างเอกสารตามโปรไฟล์ (TOC/บรรณานุกรม/เลขหน้า)", "WARN", False, "ตรวจสารบัญ บรรณานุกรม และฟิลด์เลขหน้าเฉพาะเมื่อโปรไฟล์บังคับ")
+register_rule("PAR-13", "PAR", "ข้อความไทยติดกันยาวเกินเกณฑ์สำหรับ Word en-us", "INFO", True, "ตรวจประโยคภาษาไทยที่ติดกันยาวไม่มีวรรค (>=55 อักขระ) หรือเลขข้อที่เสี่ยงหลุดบรรทัดบน Word en-us (แก้ได้ด้วย --thai-wrap)")
 
 
 def check(model: DocumentModel, profile: dict[str, Any]) -> list[Finding]:
@@ -151,6 +152,26 @@ def check(model: DocumentModel, profile: dict[str, Any]) -> list[Finding]:
     if long_para_locs:
         findings.append(
             Finding("PAR-10", "INFO", f"พบย่อหน้ายาวเกิน {max_chars} อักขระจำนวน {len(long_para_locs)} แห่ง: {', '.join(long_para_locs[:4])}", long_para_locs[0], "PAR-10:long_para", False)
+        )
+
+    # PAR-13: Long unbroken Thai runs risky on Word en-us (no Thai proofing)
+    long_thai_re = re.compile(r"[\u0E00-\u0E7F]{55,}")
+    wrap_risk_locs: list[str] = []
+    for p in model.all_paragraphs():
+        if p.has_field or not p.text.strip():
+            continue
+        if long_thai_re.search(p.text):
+            wrap_risk_locs.append(p.location)
+    if wrap_risk_locs:
+        findings.append(
+            Finding(
+                "PAR-13",
+                "INFO",
+                f"พบข้อความภาษาไทยติดกันยาว >=55 อักขระไม่มีวรรค {len(wrap_risk_locs)} จุด (เสี่ยงตัดคำขาดบน Word en-us — แก้ได้ด้วย --thai-wrap): {', '.join(wrap_risk_locs[:4])}",
+                wrap_risk_locs[0],
+                "PAR-13:thai_wrap_risk",
+                True,
+            )
         )
 
     # PAR-12: Profile-driven structure requirements (TOC, Bibliography, Page Numbers)

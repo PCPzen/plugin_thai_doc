@@ -1,10 +1,11 @@
-"""Environment diagnostic tool (`thaikit doctor`)."""
+"""Environment diagnostic tool (`thaikit doctor`) — v4.0."""
 from __future__ import annotations
 
 import importlib.util
 import os
 import platform
 import shutil
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -17,8 +18,11 @@ class DoctorReport:
     word_exe: str | None
     soffice_exe: str | None
     render_backend: str  # word-com | libreoffice | none
+    svg_renderer: str  # playwright | cairosvg | resvg | svg-only
     sarabun_fonts: list[str]
     has_true_sarabun: bool
+    temp_writable: bool = True
+    word_thai_proofing_hint: str = ""
     warnings: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
@@ -54,6 +58,27 @@ def find_soffice_exe() -> str | None:
     return None
 
 
+def detect_svg_renderer() -> str:
+    if importlib.util.find_spec("playwright"):
+        return "playwright"
+    if importlib.util.find_spec("cairosvg"):
+        return "cairosvg"
+    if shutil.which("resvg"):
+        return "resvg"
+    return "svg-only"
+
+
+def detect_word_thai_proofing(word_exe: str | None) -> str:
+    """Check whether Office Thai proofing (1054) directory exists next to WINWORD.EXE."""
+    if not word_exe or platform.system() != "Windows":
+        return ""
+    office_dir = Path(word_exe).parent
+    thai_dir = office_dir / "1054"
+    if thai_dir.exists():
+        return "installed (1054)"
+    return "missing (en-us only -> recommend `thaikit fix --thai-wrap`)"
+
+
 def find_sarabun_fonts() -> list[str]:
     found: list[str] = []
     dirs: list[Path] = []
@@ -84,10 +109,19 @@ def find_sarabun_fonts() -> list[str]:
     return sorted(set(found))
 
 
+def _check_temp_writable() -> bool:
+    try:
+        with tempfile.NamedTemporaryFile(prefix="thaikit_doc_", delete=True) as fp:
+            fp.write(b"ok")
+        return True
+    except OSError:
+        return False
+
+
 def run_doctor() -> DoctorReport:
     pkgs = {
         name: bool(importlib.util.find_spec(name))
-        for name in ("docx", "fitz", "PIL", "yaml")
+        for name in ("docx", "lxml", "fitz", "PIL", "yaml")
     }
     word_exe = find_word_exe()
     soffice_exe = find_soffice_exe()
@@ -97,6 +131,10 @@ def run_doctor() -> DoctorReport:
         backend = "libreoffice"
     else:
         backend = "none"
+
+    svg_renderer = detect_svg_renderer()
+    thai_proofing = detect_word_thai_proofing(word_exe)
+    temp_ok = _check_temp_writable()
 
     fonts = find_sarabun_fonts()
     has_true = any("thsarabun" in Path(f).name.lower() for f in fonts)
@@ -111,6 +149,12 @@ def run_doctor() -> DoctorReport:
             warnings.append("Only substitute Sarabun found; TH Sarabun New / TH SarabunPSK missing (FNT-05 will be PARTIAL)")
         else:
             warnings.append("TH Sarabun New / TH SarabunPSK not installed on this OS; rendered PDF will substitute fonts (FNT-05 PARTIAL)")
+    if thai_proofing.startswith("missing"):
+        warnings.append("Word Thai Proofing Tools (1054) not detected; use `thaikit fix --thai-wrap` to prevent mid-word Thai breaks")
+    if svg_renderer == "svg-only":
+        warnings.append("No SVG->PNG renderer (playwright/cairosvg/resvg); `thaikit diagram` will export SVG only")
+    if not temp_ok:
+        warnings.append("System temp directory is not writable")
 
     return DoctorReport(
         os_name=f"{platform.system()} {platform.release()}",
@@ -119,21 +163,28 @@ def run_doctor() -> DoctorReport:
         word_exe=word_exe,
         soffice_exe=soffice_exe,
         render_backend=backend,
+        svg_renderer=svg_renderer,
         sarabun_fonts=fonts,
         has_true_sarabun=has_true,
+        temp_writable=temp_ok,
+        word_thai_proofing_hint=thai_proofing,
         warnings=warnings,
     )
 
 
 def format_doctor_report(rep: DoctorReport) -> str:
     lines = [
-        "=== THAIKIT DOCTOR ===",
+        "=== THAIKIT DOCTOR (v4.0) ===",
         f"OS             : {rep.os_name}",
         f"Python         : {rep.python_version}",
         f"Packages       : " + ", ".join(f"{k}={'OK' if v else 'MISSING'}" for k, v in rep.packages.items()),
         f"Render Backend : {rep.render_backend} (Word={rep.word_exe or 'none'}, LO={rep.soffice_exe or 'none'})",
+        f"SVG Renderer   : {rep.svg_renderer}",
         f"Thai Sarabun   : {'INSTALLED (True)' if rep.has_true_sarabun else 'NOT INSTALLED'} ({len(rep.sarabun_fonts)} files)",
+        f"Temp Writable  : {'OK' if rep.temp_writable else 'FAILED'}",
     ]
+    if rep.word_thai_proofing_hint:
+        lines.append(f"Word Thai Proof: {rep.word_thai_proofing_hint}")
     if rep.sarabun_fonts:
         for f in rep.sarabun_fonts[:6]:
             lines.append(f"  - {f}")

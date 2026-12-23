@@ -1,16 +1,15 @@
-# Thai Doc Studio v2 (`thai-doc-studio`)
+# Thai Doc Studio v4.0 (`thai-doc-studio`)
 
-ปลั๊กอิน Antigravity สำหรับสร้าง ตรวจคุณภาพ แก้ไขอัตโนมัติแบบปลอดภัย และออกใบรับรองก่อนส่งงานเอกสารภาษาไทย (`.docx` / `.pdf`) ใช้ได้กับทุกโปรเจกต์ ทั้งใบงาน, ใบงาน SAD, รายงานวิชาการ และวิทยานิพนธ์
+ปลั๊กอิน Antigravity สำหรับสร้าง ตรวจคุณภาพ แก้ไขอัตโนมัติแบบปลอดภัย บีบเลย์เอาต์ลดหน้าแบบข้อมูลครบ 100% วาดแผนภาพ SAD ขาว-ดำมาตรฐานสากล และออกใบรับรองก่อนส่งงานเอกสารภาษาไทย (`.docx` / `.pdf`) ใช้ได้กับทุกโปรเจกต์ ทั้งใบงาน, ใบงาน SAD/SRR, รายงานวิชาการ และวิทยานิพนธ์
 
-## ความสามารถหลัก (v2.2)
+## ความสามารถหลัก (v4.0)
 
-- **อ่านข้อมูลครบ 100% ทุกแหล่ง (`ING-01..07`)**: อ่านย่อหน้า, ตารางซ้อน/เซลล์ผสาน, กล่องข้อความ, หัว-ท้ายกระดาษ, เชิงอรรถ, คอมเมนต์, tracked changes, ข้อความซ่อน และ metadata พร้อมตรวจ Coverage Invariants (`ING-04`)
-- **ตัวจัดรูปเล่มอัตโนมัติ (`thaikit format`)**: จัดหน้ากระดาษ A4/ระยะขอบ, ฟอนต์ไทยทุกสคริปต์ (`ascii/hAnsi/cs/eastAsia`), สไตล์หัวข้อ, ตาราง `fixed` + `tblHeader` + `cantSplit` และเลขหน้าแบบรูปเล่มโดยไม่แตะเนื้อหา
-- **ตัวรวมเล่ม (`thaikit merge`)**: รวมไฟล์ `.docx` หลายไฟล์ (หรือผ่าน `--manifest book.yaml`) พร้อม re-map รูปภาพ, Hyperlink, Numbering, Styles, Section แนวตั้ง/แนวนอน, สารบัญอัตโนมัติ (`--toc`/`--lot`/`--lof`) และเลขหน้าแยกส่วน (`ปก` → `ก ข ค` → `1 2 3`)
-- **เรนเดอร์จริงก่อนส่ง (`G3`)**: ใช้ **Microsoft Word COM** บน Windows (หรือ **LibreOffice** บน Mac/Linux) + ตรวจผ่าน **PyMuPDF** เช็กฟอนต์จริง (`FNT-05`), ข้อความ/ตารางล้นขอบ (`TBL-05`), หน้าว่าง และ Round-trip ข้อความ DOCX↔PDF (`ING-06`)
-- **โปรไฟล์แยกตามประเภทงาน + Profile Learner**: มีโปรไฟล์สำเร็จรูป `org-worksheet`, `sad-worksheet`, `report-th`, `thesis-th` และสกัดโปรไฟล์ใหม่จากไฟล์ตัวอย่างอาจารย์ได้ทันที
-- **ตัวแก้อัตโนมัติแบบปลอดภัย (`fix.py`)**: `dry-run` เป็นค่าเริ่มต้น, แก้เฉพาะ allow-list (ห้ามแตะเนื้อหา/ตัวเลข/ข้อเท็จจริง), สำรองไฟล์ `.bak.docx` และรันเกตซ้ำอัตโนมัติ
-- **ด่านตรวจก่อนส่งออก Fail-Closed (`G0–G5`)**: ออก **Export Certificate** แสดงสถานะ `READY` / `CONDITIONAL` / `NOT_READY` พร้อม Top-10 Triage
+- **อ่านข้อมูลครบ 100% ทุกแหล่ง (`ING-01..07`) + OOXML Health Guard (`thaikit xml-check`)**: ตรวจโครงสร้าง ZIP/XML/Namespace ป้องกันไฟล์เสียจาก `ElementTree` (`ns0:`) อัตโนมัติหลังบันทึกทุกครั้ง
+- **แก้ตัดคำไทยสำหรับ Word `en-us` (`--thai-wrap` / `PAR-13`) + ป้องกันหัวตารางค้างท้ายหน้า (`TBL-10` / `--prevent-orphans`)**: เว้นวรรคตามวลีธรรมชาติและผูกเลขข้อด้วย NBSP (`\u00A0`) ลดคำขาดกลางคำบน Word ที่ไม่มี Thai Proofing
+- **บีบเลย์เอาต์เฉพาะส่วนแบบ 0% ข้อมูลหาย (`thaikit compact`)**: ลดจำนวนหน้าภาคผนวก/ใบงาน (`--sections "ภาคผนวก จ,ภาคผนวก ฉ" --two-up-images`) พร้อมพิสูจน์ Content Fingerprint ก่อน–หลัง (อักขระ ตาราง เซลล์ รูปภาพ ต้องตรงกัน 100%)
+- **วาดแผนภาพ SAD ขาว-ดำในตัว (`thaikit diagram`)**: สร้าง Gane-Sarson DFD Level 1, Context Diagram (DFD Level 0), และ Org Chart จาก JSON พร้อม Auto XML Escape และ Collision Guard (`0` ข้อความทับเส้น)
+- **ตรวจตรรกะ SAD & คำต้องห้ามข้ามเล่ม (`SAD-01..03`, `--forbidden-terms`)**: ตรวจภาษาคน vs ภาษาระบบใน In-Scope, โครงสร้าง A/B/C ของตาราง FR และสแกนคำเก่าที่ตัดออกจากเล่มแล้ว
+- **ตัวจัดรูปเล่ม (`thaikit format`) / ตัวรวมเล่ม (`thaikit merge`) / หน้าคั่นภาคผนวก (`--appendix-dividers`) / One-Shot (`thaikit ship`)**: ขาว-ดำล้วน (`--bw`), อัปเดตสารบัญ TOC/LOT/LOF อัตโนมัติ, เรนเดอร์จริง Word COM/LibreOffice + Smart G4 Sampling + Fail-Closed Export Certificate (`G0–G5`)
 
 ---
 

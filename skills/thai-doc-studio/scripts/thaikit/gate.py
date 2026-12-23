@@ -87,9 +87,13 @@ def run_gate(
     update_toc: bool = False,
     waivers: list[Waiver] | None = None,
     visual_notes: str | None = None,
+    forbidden_terms: list[str] | None = None,
 ) -> ExportCertificate:
     """Run all 6 fail-closed gates (G0–G5) and issue an Export Certificate."""
     profile = load_profile(profile_name, strictness=strictness)
+    if forbidden_terms:
+        existing = list(profile.get("forbidden_terms") or [])
+        profile["forbidden_terms"] = existing + [t for t in forbidden_terms if t not in existing]
     model: DocumentModel = ingest(file_path)
     waiver_map = {w.rule_id.upper(): w for w in (waivers or [])}
 
@@ -152,11 +156,11 @@ def run_gate(
     else:
         gates.append(GateStatus("G1", "ข้อมูล/ตัวเลข/Placeholder", "PASS", "ไม่พบ Placeholder ค้างและตัวเลขแถวรวมถูกต้อง"))
 
-    # --- G2: Structural XML Rules (FNT / PAR / TBL / DUP / CLR / ACA / XREF) ---
+    # --- G2: Structural XML Rules (FNT / PAR / TBL / DUP / CLR / ACA / XREF / SAD) ---
     g2_items = [
         f
         for f in xml_findings
-        if f.rule_id.startswith(("FNT-", "PAR-", "TBL-", "DUP-", "CLR-", "ACA-", "XREF-")) and f.rule_id != "TBL-07"
+        if f.rule_id.startswith(("FNT-", "PAR-", "TBL-", "DUP-", "CLR-", "ACA-", "XREF-", "SAD-")) and f.rule_id != "TBL-07"
     ]
     g2_e, g2_w, g2_i = _split_waived(g2_items)
     if g2_e:

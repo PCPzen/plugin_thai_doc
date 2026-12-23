@@ -507,7 +507,7 @@ class TestThaiKitV2(unittest.TestCase):
         cert = run_gate(p, profile_name="org-worksheet", no_render=True)
         full_txt = format_certificate(cert)
         comp_txt = format_certificate_compact(cert)
-        self.assertIn("THAIKIT v3.1.0", comp_txt)
+        self.assertIn("THAIKIT v4.0.0", comp_txt)
         self.assertLess(len(comp_txt), len(full_txt))
 
     # --- v3.1 Regression & Feature Tests ---
@@ -584,6 +584,150 @@ class TestThaiKitV2(unittest.TestCase):
         )
         self.assertGreaterEqual(len(check_svg_overlaps(bad_svg)), 1)
         self.assertEqual(len(check_svg_overlaps(good_svg)), 0)
+
+    def test_v40_xml_guard_valid_and_corrupted(self):
+        from thaikit.xml_guard import validate_docx_xml
+
+        p = _make_clean_worksheet(self.root / "xml_ok.docx")
+        rep = validate_docx_xml(p)
+        self.assertTrue(rep.is_valid, rep.errors)
+        self.assertGreaterEqual(rep.parts_checked, 4)
+
+        # Simulate stdlib ElementTree ns0: corruption inside word/document.xml
+        bad = self.root / "xml_corrupt.docx"
+        with zipfile.ZipFile(p, "r") as zin, zipfile.ZipFile(bad, "w") as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                if item.filename == "word/document.xml":
+                    data = data.replace(b"<w:document", b"<ns0:document").replace(b"</w:document>", b"</ns0:document>")
+                zout.writestr(item, data)
+        rep_bad = validate_docx_xml(bad)
+        self.assertFalse(rep_bad.is_valid)
+        self.assertTrue(any("ns0:" in e for e in rep_bad.errors))
+
+    def test_v40_thai_wrap_par13_and_appendix_dividers(self):
+        p = self.root / "wrap_div.docx"
+        doc = Document()
+        doc.add_paragraph("1. ระบบสามารถบันทึกต้นทุนการผลิตและคำนวณกำไรสุทธิรวมถึงจุดคุ้มทุนเพื่อช่วยเกษตรกรตัดสินใจขายผลผลิตได้อย่างแม่นยำ")
+        doc.add_paragraph("ภาคผนวก ก")
+        doc.save(str(p))
+
+        rids = {f.rule_id for f in run_all_xml_rules(ingest_docx(p), self.prof)}
+        self.assertIn("PAR-13", rids)
+
+        rep = run_safe_fix(p, self.prof, apply=True, thai_wrap=True, appendix_dividers=True)
+        fixed_rids = {a.rule_id for a in rep.actions}
+        self.assertIn("PAR-13", fixed_rids)
+        self.assertIn("LAY-02", fixed_rids)
+
+        d2 = Document(str(p))
+        self.assertIn("\u00A0", d2.paragraphs[0].text)
+        self.assertIn(" ", d2.paragraphs[0].text)
+        # Appendix divider must be centered 20pt (sz=40) bold black
+        div_p = d2.paragraphs[1]._p
+        self.assertEqual(div_p.find(qn("w:pPr")).find(qn("w:jc")).get(qn("w:val")), "center")
+
+    def test_v40_sad_logic_and_forbidden_terms(self):
+        p = self.root / "sad_logic.docx"
+        doc = Document()
+        doc.add_paragraph("1.3.1 ขอบเขตของระบบ (In-Scope)")
+        doc.add_paragraph("1. เกษตรกรสามารถบันทึกต้นทุนและดูผลกำไรได้เอง")
+        doc.add_paragraph("1.3.2 ขอบเขตนอกเหนือระบบ (Out of Scope)")
+        doc.add_paragraph("บทที่ 3 เก็บแบบสอบถาม 31 ชุดจากกลุ่มเป้าหมาย")
+        tbl = doc.add_table(rows=3, cols=2)
+        tbl.cell(0, 0).text = "รหัส"
+        tbl.cell(0, 1).text = "ความต้องการเชิงหน้าที่ (Functional Requirements)"
+        tbl.cell(1, 0).text = "FR-001"
+        tbl.cell(1, 1).text = "A. บันทึกแปลงเพาะปลูก B. กรอกข้อมูลได้"
+        tbl.cell(2, 0).text = "FR-002"
+        tbl.cell(2, 1).text = "A. บันทึกต้นทุน B. แยกหมวดได้"
+        doc.save(str(p))
+
+        prof = dict(self.prof)
+        prof["forbidden_terms"] = ["31 ชุด", "แบบสอบถาม"]
+        findings = run_all_xml_rules(ingest_docx(p), prof)
+        rids = {f.rule_id for f in findings}
+        self.assertIn("SAD-01", rids)
+        self.assertIn("SAD-02", rids)
+        self.assertIn("SAD-03", rids)
+        self.assertIn("TBL-10", rids)
+
+    def test_v40_compact_sections_zero_data_loss(self):
+        from thaikit.compact import compact_docx_sections
+
+        p = self.root / "compact_src.docx"
+        out = self.root / "compact_out.docx"
+        doc = Document()
+        doc.add_paragraph("บทที่ 1 บทนำ")
+        doc.add_paragraph("เนื้อหาบทที่หนึ่งต้องไม่ถูกแตะต้อง")
+        doc.add_paragraph("ภาคผนวก จ ใบงานที่ 1–11")
+        doc.add_paragraph("รายละเอียดใบงานที่ 1 ต้องอยู่ครบทุกตัวอักษร")
+        t = doc.add_table(rows=2, cols=2)
+        t.cell(0, 0).text = "หัวข้อ"
+        t.cell(0, 1).text = "รายละเอียด"
+        t.cell(1, 0).text = "1"
+        t.cell(1, 1).text = "ข้อมูลใบงานครบ 100%"
+        doc.save(str(p))
+
+        rep = compact_docx_sections(p, output_path=out, sections=["ภาคผนวก จ"], table_font_pt=12.5, prose_font_pt=14.0)
+        self.assertTrue(rep.integrity_passed)
+        self.assertTrue(rep.xml_valid)
+        self.assertEqual(rep.tables_compacted, 1)
+        self.assertEqual(rep.before.non_ws_chars, rep.after.non_ws_chars)
+        self.assertEqual(rep.before.table_cells, rep.after.table_cells)
+
+    def test_v40_diagram_studio_bw_zero_collisions(self):
+        from thaikit.diagram import generate_diagram_svg
+
+        dfd_spec = {
+            "type": "dfd-l1",
+            "title": "DFD Level 1 — กระบวนการ 1.0 สมัครสมาชิก & ยืนยันสิทธิ์",
+            "subtitle": "มาตรฐาน Gane-Sarson ขาว-ดำ",
+            "rows": [
+                {
+                    "entity": "เกษตรกรสมาชิก",
+                    "flow_in": "ข้อมูลสมัคร/PIN",
+                    "rev_in": "สิทธิ์เข้าใช้งาน",
+                    "proc_id": "1.1",
+                    "proc_name": "ลงทะเบียนสมาชิกใหม่",
+                    "flow_out": "บันทึกบัญชี (pending)",
+                    "store_id": "D1",
+                    "store_name": "users",
+                }
+            ],
+        }
+        svg1, cols1 = generate_diagram_svg(dfd_spec)
+        self.assertIn("&amp;", svg1)
+        self.assertEqual(cols1, [])
+
+        ctx_spec = {
+            "type": "context",
+            "title": "Context Diagram",
+            "system_name": "ระบบเกษตรปลอดภัย",
+            "entities": [
+                {"name": "เกษตรกร", "in": "ต้นทุน/แปลง", "out": "สรุปกำไร"},
+                {"name": "ผู้ซื้อ", "in": "คำสั่งซื้อ", "out": "สถานะจัดส่ง"},
+            ],
+        }
+        _, cols2 = generate_diagram_svg(ctx_spec)
+        self.assertEqual(cols2, [])
+
+        org_spec = {
+            "type": "org-chart",
+            "title": "โครงสร้างองค์กร",
+            "root": "ประธานกลุ่ม",
+            "children": [{"name": "เกษตรกร", "role": "Farmer"}, {"name": "ฝ่ายตรวจรับ", "role": "QC"}],
+        }
+        _, cols3 = generate_diagram_svg(org_spec)
+        self.assertEqual(cols3, [])
+
+    def test_v40_doctor_reports_svg_and_lxml(self):
+        from thaikit.doctor import run_doctor
+
+        rep = run_doctor()
+        self.assertIn("lxml", rep.packages)
+        self.assertIn(rep.svg_renderer, {"playwright", "cairosvg", "resvg", "svg-only"})
+        self.assertTrue(rep.temp_writable)
 
 
 if __name__ == "__main__":
